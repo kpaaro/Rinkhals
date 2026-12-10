@@ -7,6 +7,7 @@ which is what a broker that accepts the connection but never replies does.
 import importlib.util
 import json
 import sys
+import tempfile
 import threading
 import unittest
 import urllib.parse
@@ -28,35 +29,50 @@ class FakeReasonCode:
 
 class FakeMqttClient:
     """Fake paho client. With a `reply`, the broker answers once the loop runs.
-    `raw_reply` sends those bytes as is; `refuse` rejects the login."""
+    `raw_reply` sends those bytes as is; `refuse` rejects the login; `drop`
+    closes the connection before answering, like a broker that kicks the
+    session because another client took the same id."""
 
     reply = None
     raw_reply = None
     refuse = False
     hang_on_stop = False
+    drop = False
     instances = []
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, client_id=None, **kwargs):
+        self.client_id = client_id
         self.on_connect = None
         self.on_connect_fail = None
+        self.on_disconnect = None
         self.on_message = None
         self.loop_running = False
         self.disconnected = False
+        self.tls = False
+        self.subscribed = []
+        self.published = []
         self.stop_forever = threading.Event()
         self.dns_answered = threading.Event()
         FakeMqttClient.instances.append(self)
 
-    def username_pw_set(self, username, password):
+    def tls_set_context(self, context):
+        self.tls = True
+
+    def tls_insecure_set(self, value):
         pass
+
+    def username_pw_set(self, username, password):
+        self.credentials = (username, password)
 
     def connect_async(self, host, port):
         self.connected_async = True
+        self.address = (host, port)
 
     def subscribe(self, topic):
-        pass
+        self.subscribed.append(topic)
 
     def publish(self, topic, payload):
-        pass
+        self.published.append((topic, json.loads(payload)))
 
     def disconnect(self):
         self.disconnected = True
@@ -65,6 +81,9 @@ class FakeMqttClient:
     def _run_broker(self):
         self.on_connect(self, None, None, FakeReasonCode(self.refuse), None)
         if self.refuse:
+            return
+        if self.drop:
+            self.on_disconnect(self, None, None, FakeReasonCode(True), None)
             return
         payload = self.raw_reply
         if payload is None and self.reply is not None:
@@ -107,16 +126,22 @@ class LatestUpdateTests(unittest.TestCase):
         FakeMqttClient.raw_reply = None
         FakeMqttClient.refuse = False
         FakeMqttClient.hang_on_stop = False
+        FakeMqttClient.drop = False
         FakeMqttClient.instances = []
 
         # No config files off the printer: skip __init__ and give it what it reads
         self.program = object.__new__(check_updates.CheckUpdateProgram)
         self.program.cloud_config = {'deviceUnionId': 'device-1', 'mqttBroker': 'tcp://broker.invalid:1883'}
         self.program.api_config = {'cloud': {'modelId': '20025'}}
+        self.bridge_running = False
 
         for patcher in (
             mock.patch.object(self.program, 'get_firmware_version', lambda: '2.5.3.5', create=True),
             mock.patch.object(self.program, 'get_cloud_mqtt_credentials', lambda: ('user', 'password'), create=True),
+            mock.patch.object(self.program, 'is_bridge_running', lambda: self.bridge_running, create=True),
+            mock.patch.object(self.program, 'get_lan_device_id', lambda: 'lan-1', create=True),
+            mock.patch.object(self.program, 'get_lan_mqtt_credentials', lambda: ('lan-user', 'lan-password'), create=True),
+            mock.patch.object(self.program, 'get_ssl_context', lambda: object(), create=True),
             mock.patch.object(check_updates, 'MQTT_TIMEOUT_SECONDS', 0.3, create=True),
             mock.patch.object(check_updates, 'MQTT_STOP_GRACE_SECONDS', 0.1, create=True),
         ):
@@ -181,6 +206,117 @@ class LatestUpdateTests(unittest.TestCase):
         self.get_latest_update()
 
         self.assertTrue(FakeMqttClient.instances[-1].connected_async)
+
+    def test_without_the_bridge_asks_anycubic_directly(self):
+        FakeMqttClient.reply = {'data': {'firmware_version': '2.5.4.0'}}
+
+        result, error = self.get_latest_update()
+
+        self.assertIsNone(error)
+        client = FakeMqttClient.instances[-1]
+        self.assertEqual(client.address, ('broker.invalid', 1883))
+        self.assertEqual(client.client_id, 'device-1')
+        self.assertEqual(client.credentials, ('user', 'password'))
+        self.assertEqual(client.subscribed, ['anycubic/anycubicCloud/v1/+/printer/20025/device-1/ota'])
+        self.assertEqual(client.published[0][0], 'anycubic/anycubicCloud/v1/printer/public/20025/device-1/ota/report')
+
+    def test_with_the_bridge_asks_through_the_local_broker(self):
+        # The bridge holds the Anycubic session under the device id, and the
+        # broker drops the older session when a second client uses the same
+        # id. Going through the local broker leaves the bridge connected
+        self.bridge_running = True
+        FakeMqttClient.reply = {'data': {'firmware_version': '2.5.4.0'}}
+
+        result, error = self.get_latest_update()
+
+        self.assertIsNone(error)
+        self.assertEqual(json.loads(result), {'firmware_version': '2.5.4.0'})
+        client = FakeMqttClient.instances[-1]
+        self.assertEqual(client.address, ('127.0.0.1', 9883))
+        self.assertTrue(client.tls)
+        self.assertEqual(client.client_id, 'lan-1-rinkhals-ota')
+        self.assertEqual(client.credentials, ('lan-user', 'lan-password'))
+        self.assertEqual(client.subscribed, ['anycubic/anycubicCloud/v1/+/printer/20025/lan-1/ota'])
+        topic, payload = client.published[0]
+        self.assertEqual(topic, 'anycubic/anycubicCloud/v1/printer/public/20025/lan-1/ota/report')
+        self.assertEqual(payload['data']['device_unionid'], 'device-1')
+        self.assertEqual(payload['data']['firmware_version'], '2.5.3.5')
+
+    def test_other_model_asks_anycubic_directly_even_with_the_bridge(self):
+        # The bridge only relays this printer's own topics
+        self.bridge_running = True
+        FakeMqttClient.reply = {'data': {}}
+
+        outcome = {}
+        thread = threading.Thread(target=lambda: outcome.update(result=self.program.get_latest_update('K3')), daemon=True)
+        thread.start()
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+
+        self.assertEqual(FakeMqttClient.instances[-1].address, ('broker.invalid', 1883))
+
+    def test_dropped_connection_ends_the_check(self):
+        # paho would reconnect on its own, kicking the session holder again
+        FakeMqttClient.drop = True
+
+        result, error = self.get_latest_update()
+
+        self.assertIsNone(result)
+        self.assertEqual(error, 'Anycubic MQTT server closed the connection: Not authorized')
+        client = FakeMqttClient.instances[-1]
+        self.assertFalse(client.loop_running)
+
+
+class BridgeDetectionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.mode_file = self.tmp / 'remote_ctrl_mode'
+        self.proc = self.tmp / 'proc'
+        self.proc.mkdir()
+        for patcher in (
+            mock.patch.object(check_updates, 'REMOTE_CTRL_MODE_PATH', str(self.mode_file)),
+            mock.patch.object(check_updates, 'PROC_PATH', str(self.proc)),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.program = object.__new__(check_updates.CheckUpdateProgram)
+
+    def add_process(self, pid, *argv):
+        (self.proc / str(pid)).mkdir()
+        (self.proc / str(pid) / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
+
+    def test_lan_mode_with_the_bridge_process(self):
+        self.mode_file.write_text('lan\n')
+        self.add_process(12, 'sh', 'supervisor.sh')
+        self.add_process(34, 'python3', './cloud2lan-bridge.py')
+
+        self.assertTrue(self.program.is_bridge_running())
+
+    def test_lan_mode_without_the_bridge(self):
+        self.mode_file.write_text('lan')
+        self.add_process(12, 'python3', './mode_watchdog.py')
+
+        self.assertFalse(self.program.is_bridge_running())
+
+    def test_cloud_mode(self):
+        # The bridge's watchdog stops it in cloud mode, and the local broker goes away
+        self.mode_file.write_text('cloud')
+        self.add_process(34, 'python3', './cloud2lan-bridge.py')
+
+        self.assertFalse(self.program.is_bridge_running())
+
+    def test_no_mode_file(self):
+        self.add_process(34, 'python3', './cloud2lan-bridge.py')
+
+        self.assertFalse(self.program.is_bridge_running())
+
+    def test_unreadable_process_is_skipped(self):
+        self.mode_file.write_text('lan')
+        (self.proc / '56').mkdir()
+        (self.proc / 'self').mkdir()
+        self.add_process(34, 'python3', './cloud2lan-bridge.py')
+
+        self.assertTrue(self.program.is_bridge_running())
 
 if __name__ == '__main__':
     unittest.main()
