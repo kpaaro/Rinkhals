@@ -42,6 +42,7 @@ jobs:
       with:
         name: update-k2p-k3
         compression-level: 0
+        retention-days: 7
         path: |
           build/dist/*-k2p-k3.swu
           build/dist/*-k2p-k3.zip
@@ -51,6 +52,7 @@ jobs:
       with:
         name: update-ks1
         compression-level: 0
+        retention-days: 7
         path: |
           build/dist/*-ks1.swu
           build/dist/*-ks1.zip
@@ -60,6 +62,7 @@ jobs:
       with:
         name: update-ks1m
         compression-level: 0
+        retention-days: 7
         path: |
           build/dist/*-ks1m.swu
           build/dist/*-ks1m.zip
@@ -69,6 +72,7 @@ jobs:
       with:
         name: update-k3m
         compression-level: 0
+        retention-days: 7
         path: |
           build/dist/*-k3m.swu
           build/dist/*-k3m.zip
