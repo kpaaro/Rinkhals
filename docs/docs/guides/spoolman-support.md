@@ -453,10 +453,12 @@ on the bypass; Mainsail colours the filament path from it but names the bypass s
 
 ## Send the spool to the printer (`printer_filament_sync`)
 
+Tells the printer what is loaded, so its own filament information matches Spoolman: the
+touchscreen, the slicer and the filament mapping the printer screen offers when a print starts.
+
 Off by default. With it on, picking a spool in Spoolman while the external spool is in use also
 sets the printer's own external spool setting to the spool's material and colour, the way the
-slicer sets it. The touchscreen redraws at once, and the slicer and the print checks see the new
-setting.
+slicer sets it. The touchscreen redraws at once.
 
 ```
 [mmu_ace]
