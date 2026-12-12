@@ -41,6 +41,7 @@ from typing import (
 from ..common import WebRequest, APITransport, RequestType
 from .mmu_bypass import EXTRUDER_HINT, GATE_EDIT_HINT, NO_FILAMENT, FilamentInfo, MmuBypass, MmuBypassCommands, SpoolSource
 from .mmu_ace_spool_store import MmuAceSpoolStore
+from .mmu_ace_printer_filament_sync import MqttTarget
 from .mmu_ace_sku import SkuFormat, SkuIdSetting, parse_sku_id_formats
 from .mmu_ace_spool_matcher import MmuAceSpoolMatcher, SpoolAutoMatch
 from .mmu_ace_spoolman_client import (SpoolInfo, SpoolInfoTiming, SpoolmanClient,
@@ -643,7 +644,7 @@ class MmuAceController:
                  auto_match_mode: str = SpoolAutoMatch.OFF,
                  sku_spool_id=SkuIdSetting.OFF,
                  vendor_prefixes: Optional[dict] = None,
-                 external_spool_sync: bool = False):
+                 printer_filament_sync: bool = False):
         self.server = server
         self.eventloop = self.server.get_event_loop()
         self._last_status_update = 0.0
@@ -751,7 +752,8 @@ class MmuAceController:
             reset_status_cache=lambda: self._on_ace_disabled and self._on_ace_disabled(),
             retry_s=self.SPOOL_INFO_RETRY_S,
             # The printer's own gkapi; a remote host has none we can reach.
-            sync_ext_spool=external_spool_sync and host is None,
+            ext_spool_target=(self._ext_spool_mqtt_target
+                              if printer_filament_sync and host is None else None),
         )
 
         # Start periodic cache cleanup task (runs every 60 seconds)
@@ -803,6 +805,16 @@ class MmuAceController:
 
         if self._on_ace_disabled is not None:
             self._on_ace_disabled()
+
+    def _ext_spool_mqtt_target(self) -> Optional[MqttTarget]:
+        """Where to publish the external spool setting: this printer on its
+        local broker, from kobra. None unless kobra runs prints over MQTT
+        (LAN mode), the only mode in which that broker reaches gkapi."""
+        kobra = self.server.lookup_component("kobra", None)
+        if kobra is None or not kobra.is_using_mqtt():
+            return None
+        return MqttTarget(model_id=str(kobra.KOBRA_MODEL_ID), device_id=str(kobra.KOBRA_DEVICE_ID),
+                          username=str(kobra.MQTT_USERNAME), password=str(kobra.MQTT_PASSWORD))
 
     def _spool_in_ace(self, spool_id: int) -> bool:
         """True when an ACE gate is assigned this spool, live or remembered.
@@ -2565,9 +2577,9 @@ class MmuAcePatcher:
                                                vendor_prefixes=vendor_prefixes,
                                                # A Spoolman pick for the external spool also
                                                # sets the printer's own external spool setting
-                                               # (what the slicer and the print checks see, and
-                                               # the touchscreen after a restart). Off by default.
-                                               external_spool_sync=config.getboolean("external_spool_sync", False))
+                                               # (what the slicer, the print checks and the
+                                               # touchscreen see), over MQTT. Off by default.
+                                               printer_filament_sync=config.getboolean("printer_filament_sync", False))
         self.ace_controller._on_ace_disabled = self._reset_mmu_status_cache
         # The bypass follows Spoolman's active spool while the external spool is in use.
         self.server.register_event_handler(

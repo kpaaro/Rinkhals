@@ -451,16 +451,18 @@ when it comes back. The next gate load or Spoolman pick sets it again.
 Mainsail and Fluidd do not draw `active_filament` yet. Fluidd shows the Spoolman active spool
 on the bypass; Mainsail colours the filament path from it but names the bypass spool "Unknown".
 
-With `external_spool_sync` on, picking a spool in Spoolman while the external spool is in use
+With `printer_filament_sync` on, picking a spool in Spoolman while the external spool is in use
 also sets the printer's own external spool setting to the spool's material and colour: what the
-slicer and the print checks see. The touchscreen re-reads that setting at boot and when the ACE
-connects or disconnects. Only materials the screen offers are sent (PLA, PLA+, PLA Silk/Matte/Metal/Marble/
-Glow/Galaxy, PLA-CF, PETG, PETG-CF, ABS, ASA, TPU, TPU 95A, PVA, PA, PC). A setting changed on
-the screen afterwards is kept until the next Spoolman pick. Off by default; to turn it on:
+slicer, the print checks and the touchscreen see. The touchscreen shows it at once. Only in LAN
+mode: the setting goes over the printer's local MQTT broker, as the slicer sends it; in cloud mode
+nothing is sent and `moonraker.log` says "Can't sync the external spool". Only materials the screen
+offers are sent (PLA, PLA+, PLA Silk/Matte/Metal/Marble/Glow/Galaxy, PLA-CF, PETG, PETG-CF, ABS, ASA,
+TPU, TPU 95A, PVA, PA, PC). A setting changed on the screen afterwards is kept until the next
+Spoolman pick. Off by default; to turn it on:
 
 ```
 [mmu_ace]
-external_spool_sync: True
+printer_filament_sync: True
 ```
 
 ## Troubleshooting
