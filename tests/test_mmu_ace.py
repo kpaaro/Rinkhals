@@ -1828,6 +1828,106 @@ class MmuEjectUnloadGateTests(AsyncControllerTestBase):
         self.assertEqual(ace.filament.pos, self.module.FILAMENT_POS_UNKNOWN)
 
 
+class MmuAcePrinterSlotSyncTests(AsyncControllerTestBase):
+    """[mmu_ace] printer_filament_sync: a Spoolman spool assigned to an untagged
+    gate also sets that slot's material and colour on the printer, through
+    filament_hub/set_filament_info, so the printer knows what is loaded.
+    Gate 0 is untagged PETG white, gate 1 tagged (build_mixed_hub)."""
+
+    def setUp(self):
+        super().setUp()
+        self._wire()
+
+    async def _fresh(self):
+        """A new controller, wired like setUp's, for one subtest."""
+        self.server = DummyServer()
+        self.controller = self.module.MmuAceController(self.server, host=None)
+        self.controller.ace = self.module.MmuAce()
+        self.controller._handle_status_update = lambda *a, **kw: None
+        self.controller._set_ace_status(build_mixed_hub())
+        await self.controller._load_spool_assignments()
+        self._wire()
+
+    def _wire(self):
+        self.controller._printer_filament_sync = True
+        self.spawned = []
+        self.controller._spawn = self.spawned.append
+        self.sent = []
+        self.spools = {}
+        self.fail_send = False
+
+        async def fetch(spool_id):
+            return self.spools.get(spool_id)
+
+        async def send_request(method, params):
+            if self.fail_send:
+                raise RuntimeError("gklib refused")
+            self.sent.append((method, params))
+            return "ok"
+
+        self.controller._fetch_filament = fetch
+        self.controller.printer.send_request = send_request
+
+    def _spool(self, spool_id, material, color):
+        self.spools[spool_id] = self.module.FilamentInfo(
+            filament_name=f"Spool {spool_id}", material=material, color=f"{color}FF", spool_id=spool_id)
+
+    async def _assign(self, gate_index, spool_id, between=None):
+        self.controller.set_manual_spool_id(gate_index, spool_id)
+        if between is not None:
+            between()
+        for coro in self.spawned:
+            await coro
+        self.spawned.clear()
+
+    async def test_an_assignment_sets_an_untagged_slot(self):
+        self._spool(23, "pla", "FF8800")
+
+        await self._assign(0, 23)
+
+        self.assertEqual(self.sent, [("filament_hub/set_filament_info", {
+            "color": {"R": 255, "G": 136, "B": 0}, "id": 0, "index": 0, "type": "PLA"})])
+        self.assertEqual(self._gate(0).material, "PLA")
+        self.assertEqual(self._gate(0).color[:3], [255, 136, 0])
+
+    async def test_assignments_that_are_not_sent(self):
+        def sync_off():
+            self.controller._printer_filament_sync = False
+
+        def reassigned():
+            self.controller._manual_spool_overrides[0] = 99
+
+        cases = [
+            # (label, gate, spool material, colour, prepare, between)
+            ("tagged gate", 1, "PLA", "FF8800", None, None),
+            ("sync off", 0, "PLA", "FF8800", sync_off, None),
+            ("material the screen lacks", 0, "Nylon-X", "FF8800", None, None),
+            ("slot already holds it", 0, "PETG", "FFFFFF", None, None),
+            ("gate reassigned during the lookup", 0, "PLA", "FF8800", None, reassigned),
+            ("spool not in Spoolman", 0, None, None, None, None),
+        ]
+        for label, gate, material, color, prepare, between in cases:
+            with self.subTest(label):
+                await self._fresh()
+                if material is not None:
+                    self._spool(23, material, color)
+                if prepare is not None:
+                    prepare()
+
+                await self._assign(gate, 23, between)
+
+                self.assertEqual(self.sent, [])
+
+    async def test_a_failed_send_is_logged_and_leaves_the_slot(self):
+        self._spool(23, "PLA", "FF8800")
+        self.fail_send = True
+
+        with self.assertLogs(level="WARNING"):
+            await self._assign(0, 23)
+
+        self.assertEqual(self._gate(0).material, "PETG")
+
+
 class MmuAceSpoolPersistenceTests(AsyncControllerTestBase):
     """Assignments survive a Moonraker restart, and are dropped when the evidence
     says the spool they referred to is gone."""

@@ -41,7 +41,7 @@ from typing import (
 from ..common import WebRequest, APITransport, RequestType
 from .mmu_bypass import EXTRUDER_HINT, GATE_EDIT_HINT, NO_FILAMENT, FilamentInfo, MmuBypass, MmuBypassCommands, SpoolSource
 from .mmu_ace_spool_store import MmuAceSpoolStore
-from .mmu_ace_printer_filament_sync import MqttTarget
+from .mmu_ace_printer_filament_sync import ExtSpoolMaterial, MqttTarget
 from .mmu_ace_sku import SkuFormat, SkuIdSetting, parse_sku_id_formats
 from .mmu_ace_spool_matcher import MmuAceSpoolMatcher, SpoolAutoMatch
 from .mmu_ace_spoolman_client import (SpoolInfo, SpoolInfoTiming, SpoolmanClient,
@@ -248,6 +248,11 @@ GATE_EMPTY = 0
 GATE_AVAILABLE = 1 # Available to load from either buffer or spool
 GATE_AVAILABLE_FROM_BUFFER = 2
 
+# MmuAceGate.rfid: the hub's slot rfid field. A tagged slot's material and
+# colour come from the tag, and the hub refuses edits to them.
+RFID_UNTAGGED = 1
+RFID_TAGGED = 2
+
 class MmuAceGate:
     index: int
     status: int = GATE_EMPTY
@@ -259,7 +264,7 @@ class MmuAceGate:
     temperature_max: int = -1  # Maximum recommended temperature from RFID
     spool_id: int = -1
     speed_override: int = -1
-    rfid: int = 1 # 1 = no rfid 2 = rfid, if rfid = 2 not update possible
+    rfid: int = RFID_UNTAGGED  # RFID_TAGGED: no edits possible
     source: int = -1
     # Parsed SKU information
     sku: str = ""
@@ -666,6 +671,9 @@ class MmuAceController:
         self._manual_spool_overrides: dict[int, int] = {}
         # ...and the same assignments on disk, so they survive a restart.
         self._spool_store = MmuAceSpoolStore(self.server, forget_after=spool_forget_after)
+        # [mmu_ace] printer_filament_sync: a Spoolman spool assigned to an
+        # untagged gate also sets that slot's material and colour on the printer.
+        self._printer_filament_sync = printer_filament_sync
 
         # Off unless asked for; see MmuAceSpoolMatcher for how a gate is matched.
         # The SKU format, with the user's vendor codes; shared with the matcher so
@@ -1875,7 +1883,7 @@ class MmuAceController:
             else:
                 self.clear_manual_spool_id(gate_index)
 
-        if gate.rfid == 2:
+        if gate.rfid == RFID_TAGGED:
             logging.warning(f"update gate {gate_index} not allowed, RFID tag is locked")
             return
 
@@ -2488,6 +2496,54 @@ class MmuAceController:
         for gate_index, gate in self._iter_gates():
             self._sync_spool_store(gate_index, gate, gate.sku)
 
+    async def _sync_slot_to_printer(self, gate_index: int, spool_id: int) -> None:
+        """Background task: set an untagged slot's material and colour on the
+        printer from its Spoolman spool, so the printer knows what is loaded
+        (its screen, and its filament mapping at print start).
+
+        Through GoKlipper's filament_hub/set_filament_info, as a gate edit. The
+        hub refuses tagged slots; they are skipped before asking. Only materials
+        the printer screen offers are sent. Never raises.
+        """
+        try:
+            info = await self._fetch_filament(spool_id)
+        except Exception as e:
+            logging.warning(f"Gate {gate_index}: can't sync spool {spool_id} to the printer: {e}")
+            return
+        if info is None:
+            return
+        gate_lookup = self._get_gate_by_index(gate_index)
+        if not gate_lookup:
+            return
+        unit, gate = gate_lookup
+        # Checked again after the fetch: the gate may have changed meanwhile.
+        if self._manual_spool_overrides.get(gate_index) != spool_id or gate.rfid == RFID_TAGGED:
+            return
+        material = ExtSpoolMaterial.parse(info.material)
+        if material is None or len(info.color) < 6:
+            logging.info(f"Gate {gate_index}: spool {spool_id} material {info.material!r} or its "
+                         "colour has no match on the printer screen; slot left as it is")
+            return
+        rgb = hex_to_rgb(info.color[:6])
+        if gate.material == material.value and list(gate.color or [])[:3] == list(rgb):
+            return
+        params = {
+            "color": {"R": int(rgb[0]), "G": int(rgb[1]), "B": int(rgb[2])},
+            "id": unit.id,
+            "index": gate.index,
+            "type": material.value,
+        }
+        try:
+            await self.printer.send_request("filament_hub/set_filament_info", params)
+        except Exception as e:
+            logging.warning(f"Gate {gate_index}: could not set the printer slot to spool {spool_id}: {e}")
+            return
+        logging.info(f"Gate {gate_index}: printer slot set to {material.value} #{info.color[:6]} "
+                     f"(spool {spool_id})")
+        gate.material = material.value
+        gate.color = rgb_to_rgba(list(rgb))
+        self._handle_status_update(force=True)
+
     def set_manual_spool_id(self, gate_index: int, spool_id: int) -> bool:
         """Assign a Spoolman database ID to a gate, effective immediately.
 
@@ -2507,6 +2563,11 @@ class MmuAceController:
         self._apply_spoolman_info(gate)
 
         self._handle_status_update(force=True)
+
+        # Only a new assignment: one restored after a restart is not sent, so a
+        # slot set on the printer screen since then is kept.
+        if self._printer_filament_sync and gate.rfid != RFID_TAGGED:
+            self._spawn(self._sync_slot_to_printer(gate_index, spool_id))
 
         # If this gate is already the loaded one, nothing else will fire the
         # loaded-gate change hook, so make Spoolman follow immediately.
