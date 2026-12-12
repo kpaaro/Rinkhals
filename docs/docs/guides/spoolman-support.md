@@ -456,9 +456,15 @@ on the bypass; Mainsail colours the filament path from it but names the bypass s
 Tells the printer what is loaded, so its own filament information matches Spoolman: the
 touchscreen, the slicer and the filament mapping the printer screen offers when a print starts.
 
-Off by default. With it on, picking a spool in Spoolman while the external spool is in use also
-sets the printer's own external spool setting to the spool's material and colour, the way the
-slicer sets it. The touchscreen redraws at once.
+Off by default. With it on:
+
+- **ACE gates without an RFID tag:** assigning a Spoolman spool to the gate (by hand, by
+  auto-match or from a tag ID) also sets that slot's material and colour on the printer. Tagged
+  gates are left alone: the tag already tells the printer, and the printer refuses edits to them.
+- **External spool:** picking a spool in Spoolman while the external spool is in use also sets the
+  printer's own external spool setting, the way the slicer sets it.
+
+The touchscreen redraws at once in both cases.
 
 ```
 [mmu_ace]
@@ -467,13 +473,14 @@ printer_filament_sync: True
 
 What is sent, and when:
 
-- **Only a pick.** The spool already active when Moonraker starts is not sent, so a setting
-  changed on the screen since the last pick survives a restart. A setting changed on the screen
+- **Only a new pick or assignment.** The external spool active when Moonraker starts, and gate
+  assignments restored after a restart, are not sent, so a setting changed on the screen since
+  survives a restart. A setting changed on the screen
   afterwards is kept until the next Spoolman pick.
 - **Only materials the screen offers:** PLA, PLA+, PLA Silk/Matte/Metal/Marble/Glow/Galaxy,
   PLA-CF, PETG, PETG-CF, ABS, ASA, TPU, TPU 95A, PVA, PA, PC (case and spacing do not matter).
   Any other material, or a spool with no colour, leaves the printer setting as it is.
-- **Only in LAN mode.** The setting goes over the printer's local MQTT broker, which reaches the
+- **External spool only in LAN mode.** The external spool setting goes over the printer's local MQTT broker, which reaches the
   printer only in LAN mode (the same check Rinkhals uses to start prints over MQTT). In cloud mode
   nothing is sent.
 - **Only for the printer Moonraker runs on.** A `[mmu_ace]` pointed at another printer's `host`
@@ -491,6 +498,9 @@ Every send is logged in `moonraker.log`:
 | `Can't sync the external spool (...) to the printer: not in LAN mode` | Printer in cloud mode; nothing sent. |
 | `Spool N: material '...' or its colour has no match on the printer screen` | Material not on the screen's list, or no colour; nothing sent. |
 | `Could not set the printer's external spool: ...` | Broker unreachable or no acknowledgement within 5 s. |
+| `Gate N: printer slot set to PLA #FF8800 (spool M)` | ACE slot set from its Spoolman spool. |
+| `Gate N: spool M material '...' or its colour has no match on the printer screen` | Material not on the screen's list, or no colour; slot left as it is. |
+| `Gate N: could not set the printer slot to spool M: ...` | The printer refused the slot edit. |
 
 ## Troubleshooting
 
