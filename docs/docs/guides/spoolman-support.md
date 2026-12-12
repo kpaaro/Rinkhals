@@ -451,19 +451,44 @@ when it comes back. The next gate load or Spoolman pick sets it again.
 Mainsail and Fluidd do not draw `active_filament` yet. Fluidd shows the Spoolman active spool
 on the bypass; Mainsail colours the filament path from it but names the bypass spool "Unknown".
 
-With `printer_filament_sync` on, picking a spool in Spoolman while the external spool is in use
-also sets the printer's own external spool setting to the spool's material and colour: what the
-slicer, the print checks and the touchscreen see. The touchscreen shows it at once. Only in LAN
-mode: the setting goes over the printer's local MQTT broker, as the slicer sends it; in cloud mode
-nothing is sent and `moonraker.log` says "Can't sync the external spool". Only materials the screen
-offers are sent (PLA, PLA+, PLA Silk/Matte/Metal/Marble/Glow/Galaxy, PLA-CF, PETG, PETG-CF, ABS, ASA,
-TPU, TPU 95A, PVA, PA, PC). A setting changed on the screen afterwards is kept until the next
-Spoolman pick. Off by default; to turn it on:
+## Send the spool to the printer (`printer_filament_sync`)
+
+Off by default. With it on, picking a spool in Spoolman while the external spool is in use also
+sets the printer's own external spool setting to the spool's material and colour, the way the
+slicer sets it. The touchscreen redraws at once, and the slicer and the print checks see the new
+setting.
 
 ```
 [mmu_ace]
 printer_filament_sync: True
 ```
+
+What is sent, and when:
+
+- **Only a pick.** The spool already active when Moonraker starts is not sent, so a setting
+  changed on the screen since the last pick survives a restart. A setting changed on the screen
+  afterwards is kept until the next Spoolman pick.
+- **Only materials the screen offers:** PLA, PLA+, PLA Silk/Matte/Metal/Marble/Glow/Galaxy,
+  PLA-CF, PETG, PETG-CF, ABS, ASA, TPU, TPU 95A, PVA, PA, PC (case and spacing do not matter).
+  Any other material, or a spool with no colour, leaves the printer setting as it is.
+- **Only in LAN mode.** The setting goes over the printer's local MQTT broker, which reaches the
+  printer only in LAN mode (the same check Rinkhals uses to start prints over MQTT). In cloud mode
+  nothing is sent.
+- **Only for the printer Moonraker runs on.** A `[mmu_ace]` pointed at another printer's `host`
+  sends nothing.
+
+It does not disturb other MQTT clients: it connects with its own client ID
+(`<device id>-rinkhals-extfilbox`), sends one message, and disconnects, so the printer's own
+connection and cloud2lan-bridge stay connected.
+
+Every send is logged in `moonraker.log`:
+
+| Log line | Meaning |
+|---|---|
+| `Printer external spool set to PETG #FF8800` | Sent and acknowledged by the broker. |
+| `Can't sync the external spool (...) to the printer: not in LAN mode` | Printer in cloud mode; nothing sent. |
+| `Spool N: material '...' or its colour has no match on the printer screen` | Material not on the screen's list, or no colour; nothing sent. |
+| `Could not set the printer's external spool: ...` | Broker unreachable or no acknowledgement within 5 s. |
 
 ## Troubleshooting
 
@@ -471,6 +496,7 @@ printer_filament_sync: True
 |---|---|
 | No **Choose Spool** button | `[spoolman]` is not in `moonraker.custom.conf`, or Moonraker was not restarted. Check `/server/spoolman/status`. |
 | "No matching spool" when typing an ID | The ID does not exist in your Spoolman instance. The UI only accepts IDs Spoolman reports. |
+| Printer screen does not change after a Spoolman pick | `printer_filament_sync` is off (the default), the printer is in cloud mode, or the material is not one the screen offers. `grep "external spool" moonraker.log` says which. |
 | Assignment disappears after a spool swap | Expected on untagged or same-product spools — see the limitation above. |
 | Auto-match does not reassign a gate I cleared | Working as intended — a deliberate clear is remembered. Take the spool out and back in, assign it yourself, or `MMU_GATE_MAP RESET=1`. |
 | Auto-match never assigns a gate | Check `spool_auto_match` is set, then run `grep -i auto-match app-moonraker.log` — every outcome says which it was. Nothing at all means it was never attempted: the gate is already assigned, you cleared it deliberately, or the spool has not changed since the last attempt. |
