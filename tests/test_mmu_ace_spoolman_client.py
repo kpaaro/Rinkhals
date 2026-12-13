@@ -262,10 +262,10 @@ class SpoolmanClientSetLocationTests(_ClientTestBase):
         self.spoolman = self._add_spoolman()
 
     async def test_patches_the_spool(self):
-        await self.client.set_spool_location(7, "Arabella ACE 1 slot 2")
+        await self.client.set_spool_location(7, "Arabella ACE 0 slot 1")
 
         self.assertEqual(self.spoolman.http_client.sent,
-                         [("PATCH", f"{BASE_URL}/v1/spool/7", {"location": "Arabella ACE 1 slot 2"})])
+                         [("PATCH", f"{BASE_URL}/v1/spool/7", {"location": "Arabella ACE 0 slot 1"})])
 
     async def test_a_failed_write_raises_unavailable(self):
         def error_status(http):

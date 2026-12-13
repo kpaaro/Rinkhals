@@ -467,18 +467,18 @@ The locations written are:
 
 | Where the spool is | Location |
 |---|---|
-| An ACE slot | `<name> ACE <n> slot <m>`, e.g. `Arabella ACE 1 slot 2` |
+| An ACE slot | `<name> ACE <n> slot <m>`, e.g. `Arabella ACE 0 slot 1` |
 | The external spool holder | `<name> external spool`, e.g. `Arabella external spool` |
 
-`<n>` and `<m>` count from **1**, as printed on the ACE: `<n>` is the ACE unit (the first
-ACE is 1), `<m>` the slot on that unit (1 to 4). Happy Hare's **gate numbers** - in Mainsail,
-Fluidd, `MMU_SET_SPOOL GATE=` and the log - count from **0** across all units, four per ACE:
+`<n>` and `<m>` count from **0**, like Happy Hare's gate numbers: `<n>` is the ACE unit (the
+first ACE is 0), `<m>` the slot on that unit (0 to 3). Gate numbers - in Mainsail, Fluidd,
+`MMU_SET_SPOOL GATE=` and the log - run across all units, four per ACE:
 
 | Gate | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 |---|---|---|---|---|---|---|---|---|
-| Location | ACE 1 slot 1 | ACE 1 slot 2 | ACE 1 slot 3 | ACE 1 slot 4 | ACE 2 slot 1 | ACE 2 slot 2 | ACE 2 slot 3 | ACE 2 slot 4 |
+| Location | ACE 0 slot 0 | ACE 0 slot 1 | ACE 0 slot 2 | ACE 0 slot 3 | ACE 1 slot 0 | ACE 1 slot 1 | ACE 1 slot 2 | ACE 1 slot 3 |
 
-So "Gate 1" in the log is `ACE 1 slot 2`.
+So "Gate 1" in the log is `ACE 0 slot 1`.
 
 When it is written:
 
