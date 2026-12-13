@@ -194,6 +194,15 @@ def load_kobra_module():
 
     _build_machine_module()
 
+    # kobra imports local_mqtt as a package sibling.
+    sibling_name = "testsupport.moonraker.components.local_mqtt"
+    sibling_spec = importlib.util.spec_from_file_location(
+        sibling_name, MODULE_PATH.parent / "local_mqtt.py")
+    sibling_module = importlib.util.module_from_spec(sibling_spec)
+    sys.modules[sibling_name] = sibling_module
+    assert sibling_spec.loader is not None
+    sibling_spec.loader.exec_module(sibling_module)
+
     spec = importlib.util.spec_from_file_location(MODULE_NAME, MODULE_PATH)
     module = importlib.util.module_from_spec(spec)
     sys.modules[MODULE_NAME] = module
@@ -911,6 +920,77 @@ class KobraRequestedObjectsTests(unittest.IsolatedAsyncioTestCase):
         request = FakeObjectsWebRequest("gcode/script", {"script": "G28"})
         result = await self.connection_module.KlippyConnection.request(conn, request)
         self.assertEqual(result, {"status": {"anything": 1}})
+
+class FakeMqttClient:
+    """paho client stand-in: connect succeeds and the first loop() runs on_connect."""
+    instances: list = []
+
+    def __init__(self, protocol=None):
+        self.protocol = protocol
+        self.on_connect = None
+        self.login = None
+        self.address = None
+        self.published = []
+        self.connected = False
+        FakeMqttClient.instances.append(self)
+
+    def username_pw_set(self, username, password):
+        self.login = (username, password)
+
+    def connect(self, host, port):
+        self.address = (host, port)
+
+    def publish(self, topic, payload=None, qos=0):
+        self.published.append((topic, qos))
+
+    def loop(self, timeout=None):
+        if not self.connected:
+            self.connected = True
+            self.on_connect(self, None, None, 0, None)
+
+    def disconnect(self):
+        pass
+
+
+class KobraLocalMqttTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.module = load_kobra_module()
+
+    def _kobra(self, remote_mode="lan", username="user"):
+        kobra = self.module.Kobra.__new__(self.module.Kobra)
+        kobra.server = DummyServer()
+        kobra.KOBRA_MODEL_ID = "20025"
+        kobra.KOBRA_DEVICE_ID = "dev1"
+        kobra.MQTT_USERNAME = username
+        kobra.MQTT_PASSWORD = "pass"
+        kobra.get_remote_mode = lambda: remote_mode
+        return kobra
+
+    def test_mqtt_target(self):
+        MqttTarget = sys.modules["testsupport.moonraker.components.local_mqtt"].MqttTarget
+        cases = {
+            "lan": (self._kobra(), MqttTarget("20025", "dev1", "user", "pass")),
+            "cloud": (self._kobra(remote_mode="cloud"), None),
+            "no login": (self._kobra(username=None), None),
+        }
+        for name, (kobra, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(kobra.mqtt_target(), expected)
+
+    def test_stop_print_publishes_on_local_broker(self):
+        kobra = self._kobra()
+        FakeMqttClient.instances = []
+        paho = types.SimpleNamespace(Client=FakeMqttClient, MQTTv5=5)
+        with mock.patch.object(self.module, "paho", paho):
+            kobra.mqtt_stop_print(kobra.mqtt_target())
+
+        client, = FakeMqttClient.instances
+        self.assertEqual(client.address, ("127.0.0.1", 2883))
+        self.assertEqual(client.login, ("user", "pass"))
+        self.assertEqual(client.published,
+                         [("anycubic/anycubicCloud/v1/slicer/printer/20025/dev1/print", 1)])
+
 
 if __name__ == "__main__":
     unittest.main()
