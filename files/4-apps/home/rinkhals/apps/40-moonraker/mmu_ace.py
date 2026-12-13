@@ -2027,7 +2027,7 @@ class MmuAceController:
         if seen is None or slot == seen or slot == self._slot_spool.get(gate_index):
             self._slot_seen[gate_index] = slot
             return False
-        logging.info(f"Gate {gate_index}: slot changed on the printer "
+        logging.warning(f"Gate {gate_index}: slot changed on the printer "
                      f"({seen[0]} {list(seen[1])} -> {slot[0]} {list(slot[1])}), "
                      "forgetting its Spoolman ID")
         self._slot_seen.pop(gate_index, None)

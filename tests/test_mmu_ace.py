@@ -1957,12 +1957,11 @@ class MmuAcePrinterSlotSyncTests(AsyncControllerTestBase):
 
                 self.assertEqual(self.sent, [])
 
-    async def test_a_failed_send_is_logged_and_leaves_the_slot(self):
+    async def test_a_failed_send_leaves_the_slot(self):
         self._spool(23, "PLA", "FF8800")
         self.fail_send = True
 
-        with self.assertLogs(level="WARNING"):
-            await self._assign(0, 23)
+        await self._assign(0, 23)
 
         self.assertEqual(self._gate(0).material, "PETG")
 

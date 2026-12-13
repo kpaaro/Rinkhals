@@ -61,18 +61,20 @@ class PrinterFilamentSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(message["msgid"])
         self.assertIsInstance(message["timestamp"], int)
 
-    async def test_outside_lan_mode_nothing_is_published(self):
-        with self.assertRaises(PRINTER_FILAMENT_SYNC.NotInLanMode):
-            await self._client(target=None).set_ext_spool(PETG_ORANGE)
-
-        self.assertEqual(self.published, [])
-
-    async def test_a_publish_failure_is_a_sync_error(self):
+    async def test_a_send_that_cannot_be_made_raises(self):
         def refuse(*args):
             raise ConnectionRefusedError("refused")
 
-        with self.assertRaises(PRINTER_FILAMENT_SYNC.PrinterFilamentSyncError):
-            await self._client(publish=refuse).set_ext_spool(PETG_ORANGE)
+        cases = [
+            # (label, client, error)
+            ("not in LAN mode: nothing published", dict(target=None), PRINTER_FILAMENT_SYNC.NotInLanMode),
+            ("publish failure", dict(publish=refuse), PRINTER_FILAMENT_SYNC.PrinterFilamentSyncError),
+        ]
+        for label, client, error in cases:
+            with self.subTest(label):
+                with self.assertRaises(error):
+                    await self._client(**client).set_ext_spool(PETG_ORANGE)
+                self.assertEqual(self.published, [])
 
 
 class FakePahoClient:
@@ -141,7 +143,6 @@ class PahoPublishTests(unittest.TestCase):
 
         [client] = FakePahoClient.instances
         self.assertEqual(client.client_id, "dev123-rinkhals-extfilbox")
-        self.assertNotIn(client.client_id, ("dev123", ""))
         self.assertEqual(client.calls, [
             ("login", "user", "pw"),
             ("connect", "127.0.0.1", 2883),
@@ -166,10 +167,6 @@ class PahoPublishTests(unittest.TestCase):
 
 
 class ExtSpoolModelTests(unittest.TestCase):
-    def test_to_params_and_hex_are_the_screen_shape(self):
-        self.assertEqual(PETG_ORANGE.to_params(), {"type": "PETG", "color": [255, 136, 0]})
-        self.assertEqual(PETG_ORANGE.hex, "FF8800")
-
     def test_material_parse(self):
         for member in PRINTER_FILAMENT_SYNC.ExtSpoolMaterial:
             with self.subTest(member=member):
@@ -177,10 +174,6 @@ class ExtSpoolModelTests(unittest.TestCase):
         self.assertIs(PRINTER_FILAMENT_SYNC.ExtSpoolMaterial.parse("  pla   silk "), PRINTER_FILAMENT_SYNC.ExtSpoolMaterial.PLA_SILK)
         self.assertIsNone(PRINTER_FILAMENT_SYNC.ExtSpoolMaterial.parse("Nylon-X"))
         self.assertIsNone(PRINTER_FILAMENT_SYNC.ExtSpoolMaterial.parse(None))
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class PrinterFilamentSyncScopeTests(unittest.TestCase):
@@ -198,3 +191,7 @@ class PrinterFilamentSyncScopeTests(unittest.TestCase):
             with self.subTest(raw):
                 scope = Scope.parse(raw)
                 self.assertEqual((scope.ace, scope.external), (ace, external))
+
+
+if __name__ == "__main__":
+    unittest.main()

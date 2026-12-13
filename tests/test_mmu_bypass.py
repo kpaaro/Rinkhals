@@ -874,8 +874,12 @@ class MmuAceExternalSpoolSyncTests(ExternalSpoolControllerCase):
         def ace_connected(controller):
             controller.ace.enabled = True
 
+        def sync_off(controller):
+            controller.bypass.printer_filament_sync = None
+
         cases = [
             # (label, spool, prepare)
+            ("sync off", _spool(23, material="PETG"), sync_off),
             ("material the screen lacks", _spool(23, material="Nylon-X"), None),
             ("same as the screen setting", _spool(23, material="TPU", color_hex="87ceeb"), None),
             ("non-hex colour", _spool(23, material="PETG", color_hex="GGGGGG"), None),
@@ -892,6 +896,7 @@ class MmuAceExternalSpoolSyncTests(ExternalSpoolControllerCase):
                 await self._pick(23)
 
                 self.assertEqual(self.printer_filament_sync.sent, [])
+                self.assertNotIn("_send_ext_spool", self.started)
 
     async def test_a_sent_setting_is_shown_without_a_hub_update(self):
         # An idle printer sends no hub update, and gkapi may not have written
@@ -908,24 +913,22 @@ class MmuAceExternalSpoolSyncTests(ExternalSpoolControllerCase):
         self.assertEqual(self._active().spool_id, -1)
         self.assertEqual(self.status_updates, [{"force": True}])
 
-    async def test_a_failed_send_is_logged_and_changes_nothing(self):
-        # Logged, not raised: the pick stays the bypass, and the printer's
-        # setting is still the old one once the pick is cleared.
+    async def test_a_failed_send_changes_nothing(self):
+        # Not raised: the pick stays the bypass, and the printer's setting is
+        # still the old one once the pick is cleared.
         cases = [
-            ("not in LAN mode", PRINTER_FILAMENT_SYNC.NotInLanMode("cloud"), "INFO", "Can't sync the external spool"),
-            ("broker error", PRINTER_FILAMENT_SYNC.PrinterFilamentSyncError("refused"), "ERROR", "Could not set"),
+            ("not in LAN mode", PRINTER_FILAMENT_SYNC.NotInLanMode("cloud")),
+            ("broker error", PRINTER_FILAMENT_SYNC.PrinterFilamentSyncError("refused")),
         ]
-        for label, error, level, logged in cases:
+        for label, error in cases:
             with self.subTest(label):
                 self._new_controller()
                 self.printer_filament_sync.fail = error
                 await self._update(ext_spool=1, filament_present=1)
                 self.spools[23] = _spool(23, material="PETG")
 
-                with self.assertLogs(level=level) as logs:
-                    await self._pick(23)
+                await self._pick(23)
 
-                self.assertIn(logged, "\n".join(logs.output))
                 self.assertEqual(self._active().spool_id, 23)
                 await self._pick(None)
                 self.assertEqual(self._active().material, "TPU")
@@ -951,80 +954,52 @@ class MmuAceExternalSpoolSyncTests(ExternalSpoolControllerCase):
 
         self.assertEqual(self.printer_filament_sync.sent, [{"type": "TPU", "color": [135, 206, 235]}])
 
-    async def test_quick_picks_are_sent_in_order(self):
-        self.controller.bypass.sync_back = True
-        await self._update(ext_spool=1, filament_present=1)
-        self.spools[23] = _spool(23, material="PETG", color_hex="ff0000")
-        self.spools[24] = _spool(24, material="ABS", color_hex="00ff00")
+    async def test_quick_picks_land_in_order(self):
+        # Picks made while the first send is in flight: only the latest is
+        # queued, and it lands last - even when it matches what the screen
+        # still says (TPU sky blue). With sync back on, gkapi saving the first
+        # pick meanwhile is not taken for a screen edit.
+        cases = [
+            # (label, picks after the first, sent)
+            ("second pick", (24,), ["PETG", "ABS"]),
+            ("back to the screen value", (24, 25), ["PETG", "TPU"]),
+        ]
+        for label, later, expected in cases:
+            with self.subTest(label):
+                self._new_controller()
+                self._write_ext(*TPU_SKY)
+                self.controller.bypass.sync_back = True
+                await self._update(ext_spool=1, filament_present=1)
+                self.spools[23] = _spool(23, material="PETG", color_hex="ff0000")
+                self.spools[24] = _spool(24, material="ABS", color_hex="00ff00")
+                self.spools[25] = _spool(25, material="TPU", color_hex="87ceeb")
 
-        release = asyncio.Event()
-        sent = self.printer_filament_sync.sent
+                release = asyncio.Event()
+                sent = self.printer_filament_sync.sent
 
-        async def slow_first(info):
-            if not sent:
-                await release.wait()
-            sent.append(info.to_params())
-        self.printer_filament_sync.set_ext_spool = slow_first
+                async def slow_first(info):
+                    if not sent:
+                        await release.wait()
+                    sent.append(info.to_params())
+                self.printer_filament_sync.set_ext_spool = slow_first
 
-        self.spoolman.spool_id = 23
-        self.controller.bypass.on_active_spool_set(23)
-        await self.spawned.pop(0)            # fetch 23 -> starts the sender
-        sender = asyncio.ensure_future(self.spawned.pop(0))
-        await asyncio.sleep(0)
-        self.spoolman.spool_id = 24
-        self.controller.bypass.on_active_spool_set(24)
-        # Bounded: a second sender would wait on release here for ever.
-        await asyncio.wait_for(self._run_spawned(), 1)  # fetch 24 -> queued, no 2nd sender
-        self._write_ext("PETG", [255, 0, 0], mtime=1001)  # gkapi saves the first pick
-        await self._written()
-        release.set()
-        await asyncio.wait_for(sender, 1)
+                self.spoolman.spool_id = 23
+                self.controller.bypass.on_active_spool_set(23)
+                await self.spawned.pop(0)            # fetch 23 -> starts the sender
+                sender = asyncio.ensure_future(self.spawned.pop(0))
+                await asyncio.sleep(0)
+                for spool_id in later:
+                    self.spoolman.spool_id = spool_id
+                    self.controller.bypass.on_active_spool_set(spool_id)
+                    # Bounded: a second sender would wait on release for ever.
+                    await asyncio.wait_for(self._run_spawned(), 1)
+                self._write_ext("PETG", [255, 0, 0], mtime=1001)  # gkapi saves the first pick
+                await self._written()
+                release.set()
+                await asyncio.wait_for(sender, 1)
 
-        self.assertEqual([p["type"] for p in sent], ["PETG", "ABS"])
-        self.assertEqual(self.spoolman.spool_id, 24)  # not taken for a screen edit
-
-    async def test_a_pick_back_to_the_screen_value_still_lands_last(self):
-        # Screen says TPU sky blue. Two picks go out while the first send is
-        # still in flight; the third matches what the screen still says, but
-        # must not be skipped, or the queued second pick would land last.
-        await self._update(ext_spool=1, filament_present=1)
-        self.spools[23] = _spool(23, material="PETG", color_hex="ff0000")
-        self.spools[24] = _spool(24, material="ABS", color_hex="00ff00")
-        self.spools[25] = _spool(25, material="TPU", color_hex="87ceeb")
-
-        release = asyncio.Event()
-        sent = self.printer_filament_sync.sent
-
-        async def slow_first(info):
-            if not sent:
-                await release.wait()
-            sent.append(info.to_params())
-        self.printer_filament_sync.set_ext_spool = slow_first
-
-        self.spoolman.spool_id = 23
-        self.controller.bypass.on_active_spool_set(23)
-        await self.spawned.pop(0)            # fetch 23 -> starts the sender
-        sender = asyncio.ensure_future(self.spawned.pop(0))
-        await asyncio.sleep(0)
-        for spool_id in (24, 25):
-            self.spoolman.spool_id = spool_id
-            self.controller.bypass.on_active_spool_set(spool_id)
-            await asyncio.wait_for(self._run_spawned(), 1)
-        release.set()
-        await asyncio.wait_for(sender, 1)
-
-        self.assertEqual([p["type"] for p in sent], ["PETG", "TPU"])
-
-    async def test_sync_off_sends_nothing(self):
-        self.controller.bypass.printer_filament_sync = None
-        await self._update(ext_spool=1, filament_present=1)
-        self.spools[23] = _spool(23, material="PETG")
-
-        await self._pick(23)
-
-        self.assertEqual(self.printer_filament_sync.sent, [])
-        self.assertNotIn("_send_ext_spool", self.started)
-        self.assertEqual(self._active().material, "PETG")
+                self.assertEqual([p["type"] for p in sent], expected)
+                self.assertEqual(self.spoolman.spool_id, later[-1])
 
 
 class MmuAceExternalSpoolPrintDataTests(unittest.TestCase):

@@ -371,7 +371,7 @@ class MmuBypass:
         if (material is not None and ext.material == material.value
                 and ext.color[:6].upper() == pick.color[:6].upper()):
             return
-        logging.info(f"[mmu_ace] External spool changed on the printer to {ext.material or 'nothing'} "
+        logging.warning(f"[mmu_ace] External spool changed on the printer to {ext.material or 'nothing'} "
                      f"#{ext.color[:6]}, not spool {self._spool_id}: clearing Spoolman's active spool")
         self._spools.clear_active()
         self._spool_id = None
