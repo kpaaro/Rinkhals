@@ -9,6 +9,9 @@ import lvgl_rinkhals as lvr
 
 from common import *
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'lib'))
+from local_mqtt import MqttTarget, connect_local_broker, read_broker_login
+
 
 cache_items = {}
 
@@ -170,9 +173,13 @@ class RinkhalsUiApp(BaseApp):
                 self.quit()
     def monitor_mqtt(self):
         import paho.mqtt.client as paho
-        
+
+        mqtt_username, mqtt_password = read_broker_login()
+        target = MqttTarget(model_id=KOBRA_MODEL_ID, device_id=KOBRA_DEVICE_ID,
+                            username=mqtt_username, password=mqtt_password)
+
         def mqtt_on_connect(client, userdata, flags, reason_code, properties):
-            client.subscribe(f'anycubic/anycubicCloud/v1/+/printer/{KOBRA_MODEL_ID}/{KOBRA_DEVICE_ID}/print')
+            client.subscribe(f'anycubic/anycubicCloud/v1/+/printer/{target.model_id}/{target.device_id}/print')
             logging.info('Monitoring MQTT...')
         def mqtt_on_connect_fail(client, userdata):
             logging.info('MQTT connection failed')
@@ -182,21 +189,13 @@ class RinkhalsUiApp(BaseApp):
             logging.info('Received print event, exiting...')
             self.quit()
 
-        with open('/userdata/app/gk/config/device_account.json', 'r') as f:
-            json_data = f.read()
-            data = json.loads(json_data)
-
-            mqtt_username = data['username']
-            mqtt_password = data['password']
-
         client = paho.Client(protocol = paho.MQTTv5)
         client.on_connect = mqtt_on_connect
         client.on_connect_fail = mqtt_on_connect_fail
         client.on_message = mqtt_on_message
         client.on_log = mqtt_on_log
 
-        client.username_pw_set(mqtt_username, mqtt_password)
-        client.connect('127.0.0.1', 2883)
+        connect_local_broker(client, target)
         client.loop_start()
 
     def layout(self):

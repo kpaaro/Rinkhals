@@ -194,10 +194,11 @@ def load_kobra_module():
 
     _build_machine_module()
 
-    # kobra imports local_mqtt as a package sibling.
+    # kobra imports local_mqtt as a package sibling: the app copies it from
+    # /opt/rinkhals/lib into Moonraker's components at start.
     sibling_name = "testsupport.moonraker.components.local_mqtt"
     sibling_spec = importlib.util.spec_from_file_location(
-        sibling_name, MODULE_PATH.parent / "local_mqtt.py")
+        sibling_name, MODULE_PATH.parents[5] / "3-rinkhals/opt/rinkhals/lib/local_mqtt.py")
     sibling_module = importlib.util.module_from_spec(sibling_spec)
     sys.modules[sibling_name] = sibling_module
     assert sibling_spec.loader is not None

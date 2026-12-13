@@ -1,10 +1,12 @@
 """The printer's local MQTT broker, where gkapi takes LAN-mode commands.
 
 The broker listens on 127.0.0.1:2883. Its login is the device account in
-/userdata/app/gk/config/device_account.json, read by kobra. Clients here use
-paho, which only the printer's Moonraker has, so it is imported inside the
-functions that need it: code that the tests load without paho can import this
-module.
+/userdata/app/gk/config/device_account.json.
+
+Shared by the Rinkhals UI, which imports it from /opt/rinkhals/lib, and by
+Moonraker's kobra component: the 40-moonraker app copies this file into
+Moonraker's components at start. paho is imported inside the functions that
+need it, so code that the tests load without paho can import this module.
 
 The publish helpers block: run them off Moonraker's event loop when that
 matters. They drive the paho loop themselves (no loop_start()), so paho never
@@ -13,12 +15,14 @@ reconnects on its own.
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
 LOCAL_MQTT_HOST = "127.0.0.1"
 LOCAL_MQTT_PORT = 2883
+DEVICE_ACCOUNT_PATH = "/userdata/app/gk/config/device_account.json"
 LOOP_STEP_S = 0.25
 
 
@@ -34,6 +38,17 @@ class MqttTarget:
     device_id: str
     username: str
     password: str
+
+
+def read_broker_login() -> tuple[str, str]:
+    """The broker's (username, password), from the device account file.
+
+    Raises OSError when the file is missing, ValueError or KeyError when it
+    is not the expected JSON.
+    """
+    with open(DEVICE_ACCOUNT_PATH, "r") as f:
+        data = json.load(f)
+    return data["username"], data["password"]
 
 
 def connect_local_broker(client: Any, target: MqttTarget) -> None:

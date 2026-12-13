@@ -14,7 +14,7 @@ import paho.mqtt.client as paho
 
 from ..utils import Sentinel
 from .power import PowerDevice
-from .local_mqtt import MqttTarget, connect_local_broker, publish_no_ack
+from .local_mqtt import DEVICE_ACCOUNT_PATH, MqttTarget, connect_local_broker, publish_no_ack, read_broker_login
 from ..common import WebRequest
 
 from typing import (
@@ -279,12 +279,8 @@ class Kobra:
         except:
             pass
 
-        if os.path.isfile('/userdata/app/gk/config/device_account.json'):
-            with open('/userdata/app/gk/config/device_account.json', 'r') as f:
-                json_data = f.read()
-                data = json.loads(json_data)
-                self.MQTT_USERNAME = data['username']
-                self.MQTT_PASSWORD = data['password']
+        if os.path.isfile(DEVICE_ACCOUNT_PATH):
+            self.MQTT_USERNAME, self.MQTT_PASSWORD = read_broker_login()
         
         # Monkey patch Moonraker for Kobra
         logging.info('Starting Kobra patching...')
