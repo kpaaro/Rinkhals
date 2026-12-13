@@ -1833,16 +1833,20 @@ class MmuAceSlotSyncBackTests(AsyncControllerTestBase):
     the printer screen means another roll went in, so its spool is dropped.
     Gate 0 is untagged PETG white (build_mixed_hub)."""
 
-    async def _fresh(self, sync_back=True):
-        """A new controller with gate 0 assigned spool 23, its slot seen once."""
+    async def _fresh(self, sync_back=True, restarted=False):
+        """A new controller with gate 0 assigned spool 23: just assigned, or
+        restored by a controller started after the assigning one."""
         self.server = DummyServer()
-        self.controller = self.module.MmuAceController(
-            self.server, host=None, printer_filament_sync_back=sync_back)
-        self.controller.ace = self.module.MmuAce()
-        self.controller._handle_status_update = lambda *a, **kw: None
-        self.controller._set_ace_status(build_mixed_hub())
-        await self.controller._load_spool_assignments()
-        self.controller._spawn = lambda coro: coro.close()
+        for start in range(2 if restarted else 1):
+            self.controller = self.module.MmuAceController(
+                self.server, host=None, printer_filament_sync_back=sync_back)
+            self.controller.ace = self.module.MmuAce()
+            self.controller._handle_status_update = lambda *a, **kw: None
+            self.controller._spawn = lambda coro: coro.close()
+            await self.controller._load_spool_assignments()
+            self.controller._set_ace_status(build_mixed_hub())
+            if start == 0:
+                self.controller.set_manual_spool_id(0, 23)
         self.fail_send = False
 
         async def send_request(method, params):
@@ -1851,8 +1855,6 @@ class MmuAceSlotSyncBackTests(AsyncControllerTestBase):
             return "ok"
 
         self.controller.printer.send_request = send_request
-        self.controller.set_manual_spool_id(0, 23)
-        self._slot_reads("PETG", (255, 255, 255))  # first sight after the assignment
 
     def _slot_reads(self, material, rgb):
         """A hub update in which gate 0's slot holds material and rgb."""
@@ -1861,9 +1863,18 @@ class MmuAceSlotSyncBackTests(AsyncControllerTestBase):
         self.controller._set_ace_status(hub)
 
     async def test_a_slot_edited_on_the_printer_drops_its_spool(self):
-        for sync_back, kept in ((True, False), (False, True)):
-            with self.subTest(sync_back=sync_back):
-                await self._fresh(sync_back)
+        # The edit is the first hub report after the assignment or restart:
+        # an idle printer sends nothing in between.
+        cases = [
+            # (sync back, assignment restored after a restart, kept)
+            (True, False, False),
+            (True, True, False),
+            (False, False, True),
+        ]
+        for sync_back, restarted, kept in cases:
+            with self.subTest(sync_back=sync_back, restarted=restarted):
+                await self._fresh(sync_back, restarted)
+                self.assertEqual(self.controller._manual_spool_overrides.get(0), 23)
 
                 self._slot_reads("ABS", (0, 255, 0))  # edited on the screen
 

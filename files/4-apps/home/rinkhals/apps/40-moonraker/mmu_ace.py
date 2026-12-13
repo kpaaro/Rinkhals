@@ -1988,6 +1988,7 @@ class MmuAceController:
                 elif spool_id:
                     self._manual_spool_overrides[gate_index] = spool_id
                     logging.info(f"Gate {gate_index}: restored Spoolman ID {spool_id} (same spool as before)")
+                    self._note_slot(gate_index, gate)
                     if gate_index == self.ace.loaded_gate:
                         self._spawn(self._activate_spoolman_for_gate(gate_index))
             elif store.spool_swapped(gate_index, sku):
@@ -2010,13 +2011,23 @@ class MmuAceController:
         except Exception as e:
             logging.warning(f"[mmu_ace] Spoolman assignment sync failed on gate {gate_index}: {e}")
 
+    def _note_slot(self, gate_index: int, gate) -> None:
+        """Record an assigned gate's slot as it is now, for sync back: an edit
+        on the printer may be the very next hub report (an idle printer sends
+        nothing in between)."""
+        if gate is None or not self._printer_filament_sync_back or gate.rfid == RFID_TAGGED:
+            self._slot_seen.pop(gate_index, None)
+            return
+        self._slot_seen[gate_index] = (gate.material, tuple(list(gate.color or [])[:3]))
+
     def _slot_edited_on_printer(self, gate_index: int, gate) -> bool:
         """True when an assigned untagged slot was changed on the printer
         ([mmu_ace] printer_filament_sync_back): the screen wins, so the caller
         drops the assignment.
 
-        The first sight of a slot after an assignment (or a restart) is only
-        recorded. A gate edit from Moonraker (update_gate) records its own write.
+        Compared with the slot as it was when the assignment was made or
+        restored (_note_slot). A gate edit from Moonraker (update_gate) records
+        its own write.
         """
         if not self._printer_filament_sync_back or gate.rfid == RFID_TAGGED:
             self._slot_seen.pop(gate_index, None)
@@ -2452,8 +2463,9 @@ class MmuAceController:
 
         self._manual_spool_overrides[gate_index] = spool_id
         self._spool_store.remember(gate_index, spool_id, sku)
-        # A new assignment: its slot is recorded afresh at the next look.
-        self._slot_seen.pop(gate_index, None)
+        # A new assignment: its slot as it is now is the one to compare against.
+        gate_lookup = self._get_gate_by_index(gate_index)
+        self._note_slot(gate_index, gate_lookup[1] if gate_lookup else None)
         logging.info(f"Gate {gate_index}: remembered Spoolman ID {spool_id}")
 
     def _forget_spool_assignment(self, gate_index: int):
