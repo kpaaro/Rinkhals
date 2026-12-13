@@ -928,6 +928,8 @@ class FakeMqttClient:
     def __init__(self, protocol=None):
         self.protocol = protocol
         self.on_connect = None
+        self.on_message = None
+        self.subscribed = []
         self.login = None
         self.address = None
         self.published = []
@@ -940,6 +942,9 @@ class FakeMqttClient:
     def connect(self, host, port):
         self.address = (host, port)
 
+    def subscribe(self, topic):
+        self.subscribed.append(topic)
+
     def publish(self, topic, payload=None, qos=0):
         self.published.append((topic, qos))
 
@@ -947,6 +952,8 @@ class FakeMqttClient:
         if not self.connected:
             self.connected = True
             self.on_connect(self, None, None, 0, None)
+        elif self.on_message is not None:
+            self.on_message(self, None, types.SimpleNamespace(payload=b'{"state": "printing"}'))
 
     def disconnect(self):
         pass
@@ -965,6 +972,7 @@ class KobraLocalMqttTests(unittest.TestCase):
         kobra.MQTT_USERNAME = username
         kobra.MQTT_PASSWORD = "pass"
         kobra.get_remote_mode = lambda: remote_mode
+        kobra.get_app_property = lambda app, prop: "false"
         return kobra
 
     def test_mqtt_target(self):
@@ -978,18 +986,26 @@ class KobraLocalMqttTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(kobra.mqtt_target(), expected)
 
-    def test_stop_print_publishes_on_local_broker(self):
-        kobra = self._kobra()
-        FakeMqttClient.instances = []
+    def test_commands_go_to_local_broker(self):
+        print_topic = "anycubic/anycubicCloud/v1/slicer/printer/20025/dev1/print"
+        cases = {
+            "print": (lambda kobra, target: kobra.mqtt_print_file("a.gcode", target),
+                      ["anycubic/anycubicCloud/v1/printer/public/20025/dev1/print/report"]),
+            "stop": (lambda kobra, target: kobra.mqtt_stop_print(target), []),
+        }
         paho = types.SimpleNamespace(Client=FakeMqttClient, MQTTv5=5)
-        with mock.patch.object(self.module, "paho", paho):
-            kobra.mqtt_stop_print(kobra.mqtt_target())
+        for name, (send, subscribed) in cases.items():
+            with self.subTest(name):
+                kobra = self._kobra()
+                FakeMqttClient.instances = []
+                with mock.patch.object(self.module, "paho", paho):
+                    send(kobra, kobra.mqtt_target())
 
-        client, = FakeMqttClient.instances
-        self.assertEqual(client.address, ("127.0.0.1", 2883))
-        self.assertEqual(client.login, ("user", "pass"))
-        self.assertEqual(client.published,
-                         [("anycubic/anycubicCloud/v1/slicer/printer/20025/dev1/print", 1)])
+                client, = FakeMqttClient.instances
+                self.assertEqual(client.address, ("127.0.0.1", 2883))
+                self.assertEqual(client.login, ("user", "pass"))
+                self.assertEqual(client.subscribed, subscribed)
+                self.assertEqual(client.published, [(print_topic, 1)])
 
 
 if __name__ == "__main__":

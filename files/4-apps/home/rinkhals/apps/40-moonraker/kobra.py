@@ -409,7 +409,7 @@ class Kobra:
         return MqttTarget(model_id=str(self.KOBRA_MODEL_ID), device_id=str(self.KOBRA_DEVICE_ID),
                           username=str(self.MQTT_USERNAME), password=str(self.MQTT_PASSWORD))
 
-    def mqtt_print_file(self, file, target: MqttTarget):
+    def mqtt_print_file(self, file: str, target: MqttTarget) -> None:
         logging.info(f'Trying to print {file} using MQTT...')
 
         auto_leveling = self.get_app_property('40-moonraker', 'mqtt_print_auto_leveling').lower() == 'true'
@@ -524,7 +524,7 @@ class Kobra:
 
             return
 
-    def mqtt_stop_print(self, target: MqttTarget):
+    def mqtt_stop_print(self, target: MqttTarget) -> None:
         logging.info('Trying to cancel current print using MQTT...')
 
         payload = json.dumps({
