@@ -854,8 +854,7 @@ class MmuAceController:
         """Clear Spoolman's active spool, if there is a Spoolman."""
         if not self.spoolman.configured:
             return
-        logging.info("[mmu_ace] Feed switched between the ACE and the external spool: "
-                     "Spoolman active spool cleared")
+        logging.info("[mmu_ace] Spoolman active spool cleared")
         result = self.spoolman.send_active_spool(None)
         if result is not None:
             async def wait_for_it():

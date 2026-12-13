@@ -281,12 +281,15 @@ class MmuBypass:
         """
         if active:
             if self._ace_seen:
+                logging.info("[mmu_ace] Feed switched from the ACE to the external spool")
                 self._spools.clear_active()
             elif self._ace_seen is None:
                 spool_id = self._active_spool_id()
                 if spool_id is not None and self._spools.in_ace(spool_id):
+                    logging.info("[mmu_ace] Feed switched from the ACE to the external spool")
                     self._spools.clear_active()
         elif ace_connected:
+            logging.info("[mmu_ace] Feed switched from the external spool to the ACE")
             self._spools.clear_active()
 
     def _read_ext_filament(self) -> bool:
