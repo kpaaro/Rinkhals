@@ -456,7 +456,14 @@ on the bypass; Mainsail colours the filament path from it but names the bypass s
 Tells the printer what is loaded, so its own filament information matches Spoolman: the
 touchscreen, the slicer and the filament mapping the printer screen offers when a print starts.
 
-Off by default. With it on:
+Off by default. Set it to which of the printer's settings to send:
+
+| Value | Sends to |
+|---|---|
+| `off` | nothing (the default) |
+| `all` | ACE gates and the external spool |
+| `ace` | ACE gates only |
+| `external` | the external spool only |
 
 - **ACE gates without an RFID tag:** assigning a Spoolman spool to the gate (by hand, by
   auto-match or from a tag ID) also sets that slot's material and colour on the printer. Tagged
@@ -468,7 +475,7 @@ The touchscreen redraws at once in both cases.
 
 ```
 [mmu_ace]
-printer_filament_sync: True
+printer_filament_sync: all
 ```
 
 What is sent, and when:
@@ -508,7 +515,7 @@ Every send is logged in `moonraker.log`:
 |---|---|
 | No **Choose Spool** button | `[spoolman]` is not in `moonraker.custom.conf`, or Moonraker was not restarted. Check `/server/spoolman/status`. |
 | "No matching spool" when typing an ID | The ID does not exist in your Spoolman instance. The UI only accepts IDs Spoolman reports. |
-| Printer screen does not change after a Spoolman pick | `printer_filament_sync` is off (the default), the printer is in cloud mode, or the material is not one the screen offers. `grep "external spool" moonraker.log` says which. |
+| Printer screen does not change after a Spoolman pick | `printer_filament_sync` is off (the default) or does not cover that spool (`ace`, `external`), the printer is in cloud mode, or the material is not one the screen offers. `grep "external spool" moonraker.log` says which. |
 | Assignment disappears after a spool swap | Expected on untagged or same-product spools — see the limitation above. |
 | Auto-match does not reassign a gate I cleared | Working as intended — a deliberate clear is remembered. Take the spool out and back in, assign it yourself, or `MMU_GATE_MAP RESET=1`. |
 | Auto-match never assigns a gate | Check `spool_auto_match` is set, then run `grep -i auto-match app-moonraker.log` — every outcome says which it was. Nothing at all means it was never attempted: the gate is already assigned, you cleared it deliberately, or the spool has not changed since the last attempt. |

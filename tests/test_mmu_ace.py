@@ -1834,6 +1834,10 @@ class MmuAcePrinterSlotSyncTests(AsyncControllerTestBase):
     filament_hub/set_filament_info, so the printer knows what is loaded.
     Gate 0 is untagged PETG white, gate 1 tagged (build_mixed_hub)."""
 
+    @property
+    def Scope(self):
+        return self.module.PrinterFilamentSyncScope
+
     def setUp(self):
         super().setUp()
         self._wire()
@@ -1849,7 +1853,7 @@ class MmuAcePrinterSlotSyncTests(AsyncControllerTestBase):
         self._wire()
 
     def _wire(self):
-        self.controller._printer_filament_sync = True
+        self.controller._printer_filament_sync = self.Scope.ACE
         self.spawned = []
         self.controller._spawn = self.spawned.append
         self.sent = []
@@ -1881,18 +1885,24 @@ class MmuAcePrinterSlotSyncTests(AsyncControllerTestBase):
         self.spawned.clear()
 
     async def test_an_assignment_sets_an_untagged_slot(self):
-        self._spool(23, "pla", "FF8800")
+        for scope in (self.Scope.ACE, self.Scope.ALL):
+            with self.subTest(scope):
+                await self._fresh()
+                self.controller._printer_filament_sync = scope
+                self._spool(23, "pla", "FF8800")
 
-        await self._assign(0, 23)
+                await self._assign(0, 23)
 
-        self.assertEqual(self.sent, [("filament_hub/set_filament_info", {
-            "color": {"R": 255, "G": 136, "B": 0}, "id": 0, "index": 0, "type": "PLA"})])
-        self.assertEqual(self._gate(0).material, "PLA")
-        self.assertEqual(self._gate(0).color[:3], [255, 136, 0])
+                self.assertEqual(self.sent, [("filament_hub/set_filament_info", {
+                    "color": {"R": 255, "G": 136, "B": 0}, "id": 0, "index": 0, "type": "PLA"})])
+                self.assertEqual(self._gate(0).material, "PLA")
+                self.assertEqual(self._gate(0).color[:3], [255, 136, 0])
 
     async def test_assignments_that_are_not_sent(self):
-        def sync_off():
-            self.controller._printer_filament_sync = False
+        def scope(value):
+            def prepare():
+                self.controller._printer_filament_sync = value
+            return prepare
 
         def reassigned():
             self.controller._manual_spool_overrides[0] = 99
@@ -1900,7 +1910,8 @@ class MmuAcePrinterSlotSyncTests(AsyncControllerTestBase):
         cases = [
             # (label, gate, spool material, colour, prepare, between)
             ("tagged gate", 1, "PLA", "FF8800", None, None),
-            ("sync off", 0, "PLA", "FF8800", sync_off, None),
+            ("sync off", 0, "PLA", "FF8800", scope(self.Scope.OFF), None),
+            ("sync for the external spool only", 0, "PLA", "FF8800", scope(self.Scope.EXTERNAL), None),
             ("material the screen lacks", 0, "Nylon-X", "FF8800", None, None),
             ("slot already holds it", 0, "PETG", "FFFFFF", None, None),
             ("gate reassigned during the lookup", 0, "PLA", "FF8800", None, reassigned),

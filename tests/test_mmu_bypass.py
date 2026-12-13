@@ -790,11 +790,14 @@ class MmuAceExternalSpoolSyncTests(ExternalSpoolControllerCase):
 
     def test_printer_filament_sync_option_turns_the_sync_on(self):
         # [mmu_ace] printer_filament_sync, opt-in, and only for this printer's own broker.
+        Scope = PRINTER_FILAMENT_SYNC.PrinterFilamentSyncScope
         cases = [
-            ("on, local", {"host": None, "printer_filament_sync": True}, True),
-            ("off", {"host": None, "printer_filament_sync": False}, False),
+            ("all, local", {"host": None, "printer_filament_sync": Scope.ALL}, True),
+            ("external, local", {"host": None, "printer_filament_sync": Scope.EXTERNAL}, True),
+            ("ace only", {"host": None, "printer_filament_sync": Scope.ACE}, False),
+            ("off", {"host": None, "printer_filament_sync": Scope.OFF}, False),
             ("not set", {"host": None}, False),
-            ("on, remote host", {"host": "192.0.2.1", "printer_filament_sync": True}, False),
+            ("all, remote host", {"host": "192.0.2.1", "printer_filament_sync": Scope.ALL}, False),
         ]
         for label, kwargs, expected in cases:
             with self.subTest(label):
