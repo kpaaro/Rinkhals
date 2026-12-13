@@ -451,7 +451,7 @@ when it comes back. The next gate load or Spoolman pick sets it again.
 Mainsail and Fluidd do not draw `active_filament` yet. Fluidd shows the Spoolman active spool
 on the bypass; Mainsail colours the filament path from it but names the bypass spool "Unknown".
 
-## Send the external spool to the printer (`printer_filament_sync`)
+## Send the external spool to the printer (`external_spool_sync`)
 
 Tells the printer what is loaded on the external spool, so its own setting matches Spoolman: the
 touchscreen, the slicer and the filament mapping the printer screen offers when a print starts.
@@ -466,7 +466,7 @@ Off by default:
 
 ```
 [mmu_ace]
-printer_filament_sync: True
+external_spool_sync: True
 ```
 
 What is sent, and when:
@@ -495,13 +495,13 @@ in, and the Spoolman link is dropped:
 - **ACE gate without an RFID tag:** a gate with a spool assigned whose slot is edited on the
   screen forgets its spool, and `spool_auto_match`, if on, picks again from the new material and
   colour. A gate edit from Fluidd or Mainsail is not a screen edit.
-- **External spool** (needs `printer_filament_sync` on): a setting changed to a filament that is
+- **External spool** (needs `external_spool_sync` on): a setting changed to a filament that is
   not the picked spool clears Spoolman's active spool, and the external spool shows the printer's
   setting.
 
 ```
 [mmu_ace]
-printer_filament_sync: True
+external_spool_sync: True
 printer_filament_sync_back: True
 ```
 
@@ -527,7 +527,7 @@ Every send and drop is logged in `moonraker.log`:
 |---|---|
 | No **Choose Spool** button | `[spoolman]` is not in `moonraker.custom.conf`, or Moonraker was not restarted. Check `/server/spoolman/status`. |
 | "No matching spool" when typing an ID | The ID does not exist in your Spoolman instance. The UI only accepts IDs Spoolman reports. |
-| Printer screen does not change after a Spoolman pick | `printer_filament_sync` is off (the default), the printer is in cloud mode, or the material is not one the screen offers. `grep "external spool" moonraker.log` says which. |
+| Printer screen does not change after a Spoolman pick | `external_spool_sync` is off (the default), the printer is in cloud mode, or the material is not one the screen offers. `grep "external spool" moonraker.log` says which. |
 | Assignment disappears after a spool swap | Expected on untagged or same-product spools — see the limitation above. |
 | Auto-match does not reassign a gate I cleared | Working as intended — a deliberate clear is remembered. Take the spool out and back in, assign it yourself, or `MMU_GATE_MAP RESET=1`. |
 | Auto-match never assigns a gate | Check `spool_auto_match` is set, then run `grep -i auto-match app-moonraker.log` — every outcome says which it was. Nothing at all means it was never attempted: the gate is already assigned, you cleared it deliberately, or the spool has not changed since the last attempt. |

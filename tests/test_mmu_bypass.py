@@ -787,12 +787,12 @@ class MmuAceExternalSpoolSyncTests(ExternalSpoolControllerCase):
         self.spoolman = self.server.add_spoolman()
 
     def test_printer_filament_sync_option_turns_the_sync_on(self):
-        # [mmu_ace] printer_filament_sync, opt-in, and only for this printer's own broker.
+        # [mmu_ace] external_spool_sync, opt-in, and only for this printer's own broker.
         cases = [
-            ("on, local", {"host": None, "printer_filament_sync": True}, True),
-            ("off", {"host": None, "printer_filament_sync": False}, False),
+            ("on, local", {"host": None, "external_spool_sync": True}, True),
+            ("off", {"host": None, "external_spool_sync": False}, False),
             ("not set", {"host": None}, False),
-            ("on, remote host", {"host": "192.0.2.1", "printer_filament_sync": True}, False),
+            ("on, remote host", {"host": "192.0.2.1", "external_spool_sync": True}, False),
         ]
         for label, kwargs, expected in cases:
             with self.subTest(label):

@@ -4,7 +4,7 @@ With no ACE connected, GoKlipper reports the external spool in use
 (filament_hub.ext_spool) and mmu_ace reports it as the bypass gate (-2). What
 the bypass holds (Happy Hare 4.2's bypass_filament, published in
 active_filament) comes from Spoolman's active spool, else from the printer's
-own external spool setting. With printer_filament_sync on, a Spoolman pick is
+own external spool setting. With external_spool_sync on, a Spoolman pick is
 also sent on to that setting over the local MQTT broker (mmu_ace_printer_filament_sync.py).
 
 Split out of mmu_ace.py: MmuAceController owns one MmuBypass and feeds it the
@@ -205,7 +205,7 @@ class MmuBypass:
         self._spool_failed_at: Optional[float] = None
         # Sends a Spoolman pick for the bypass on to the printer's own external
         # spool setting over the local broker (gkapi). None = off
-        # ([mmu_ace] printer_filament_sync).
+        # ([mmu_ace] external_spool_sync).
         self.printer_filament_sync: Optional[PrinterFilamentSync] = (
             PrinterFilamentSync(ext_spool_target) if ext_spool_target is not None else None)
         # The spool picked in Spoolman whose details are still on their way;

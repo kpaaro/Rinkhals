@@ -649,7 +649,7 @@ class MmuAceController:
                  auto_match_mode: str = SpoolAutoMatch.OFF,
                  sku_spool_id=SkuIdSetting.OFF,
                  vendor_prefixes: Optional[dict] = None,
-                 printer_filament_sync: bool = False,
+                 external_spool_sync: bool = False,
                  printer_filament_sync_back: bool = False):
         self.server = server
         self.eventloop = self.server.get_event_loop()
@@ -764,7 +764,7 @@ class MmuAceController:
             retry_s=self.SPOOL_INFO_RETRY_S,
             # The printer's own gkapi; a remote host has none we can reach.
             ext_spool_target=(self._ext_spool_mqtt_target
-                              if printer_filament_sync and host is None else None),
+                              if external_spool_sync and host is None else None),
             sync_back=printer_filament_sync_back,
         )
 
@@ -2600,7 +2600,7 @@ class MmuAcePatcher:
         # Off by default because a wrong match is silent: the next print debits that spool.
         # Send the external spool's Spoolman pick on to the printer's own
         # external spool setting. Off by default.
-        filament_sync = config.getboolean("printer_filament_sync", False)
+        filament_sync = config.getboolean("external_spool_sync", False)
         # And back: an edit on the printer screen (external spool, or an
         # untagged ACE slot) means another roll went in, so its spool is dropped.
         filament_sync_back = config.getboolean("printer_filament_sync_back", False)
@@ -2625,14 +2625,14 @@ class MmuAcePatcher:
         # One line saying what was actually loaded: the first thing to check when
         # tags are not being bound is whether the setting reached Moonraker at all.
         logging.info(f"[mmu_ace] sku_spool_id: {', '.join(sorted(sku_spool_id)) or 'off'}, "
-                     f"spool_auto_match: {auto_match_mode}, printer_filament_sync: {filament_sync}, "
+                     f"spool_auto_match: {auto_match_mode}, external_spool_sync: {filament_sync}, "
                      f"printer_filament_sync_back: {filament_sync_back}")
 
         self.ace_controller = MmuAceController(self.server, host, spool_forget_after=spool_forget_after,
                                                auto_match_mode=auto_match_mode,
                                                sku_spool_id=sku_spool_id,
                                                vendor_prefixes=vendor_prefixes,
-                                               printer_filament_sync=filament_sync,
+                                               external_spool_sync=filament_sync,
                                                printer_filament_sync_back=filament_sync_back)
         self.ace_controller._on_ace_disabled = self._reset_mmu_status_cache
         # The bypass follows Spoolman's active spool while the external spool is in use.
