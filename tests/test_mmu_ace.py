@@ -1893,14 +1893,16 @@ class MmuAcePrinterSlotSyncTests(AsyncControllerTestBase):
     async def test_a_slot_edited_on_the_printer_drops_its_spool(self):
         # Sync back: the screen wins. Our own push landing is not an edit.
         cases = [
-            # (label, scope, assignment kept after the edit)
-            ("sync for ACE slots", self.Scope.ACE, False),
-            ("sync for the external spool only", self.Scope.EXTERNAL, True),
+            # (label, scope, sync back, assignment kept after the edit)
+            ("sync for ACE slots", self.Scope.ACE, True, False),
+            ("sync back off", self.Scope.ACE, False, True),
+            ("sync for the external spool only", self.Scope.EXTERNAL, True, True),
         ]
-        for label, scope, kept in cases:
+        for label, scope, sync_back, kept in cases:
             with self.subTest(label):
                 await self._fresh()
                 self.controller._printer_filament_sync = scope
+                self.controller._printer_filament_sync_back = sync_back
                 self._spool(23, "PLA", "FF8800")
                 await self._assign(0, 23)
                 self._slot_reads("PLA", (255, 136, 0))  # our push lands

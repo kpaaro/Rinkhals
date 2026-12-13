@@ -84,11 +84,14 @@ class ExternalSpoolControllerCase(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         MODULE.asyncio.create_task = self.original_create_task
         BYPASS.EXT_FILAMENT_PATH = self.original_ext_path
+        self.controller.bypass.close()
         self._close_spawned()
         self.tmp.cleanup()
 
     def _new_controller(self):
         """A fresh controller and Spoolman; also used to reset between subtests."""
+        if getattr(self, "controller", None) is not None:
+            self.controller.bypass.close()
         self._close_spawned()
         self.server = DummyServer()
         self.controller = MODULE.MmuAceController(self.server, host=None)
@@ -119,6 +122,11 @@ class ExternalSpoolControllerCase(unittest.IsolatedAsyncioTestCase):
         with open(self.ext_path, "w") as f:
             json.dump({"type": material, "color": rgb}, f)
         os.utime(self.ext_path, (mtime, mtime))
+
+    async def _written(self):
+        """Let the external spool setting watch (inotify) see a write."""
+        for _ in range(10):
+            await asyncio.sleep(0.01)
 
     async def _update(self, **filament_hub):
         await self.controller._handle_mmu_ace_status_update({"filament_hub": filament_hub}, 0.0)
@@ -465,7 +473,7 @@ class MmuAceBypassFilamentTests(ExternalSpoolControllerCase):
         self.status_updates.clear()
 
         self._write_ext("PLA", [255, 0, 0], mtime=2000)
-        await self._update(filament_present=0, tracker_filament_present=1)
+        await self._written()  # a screen edit: no hub update follows
 
         self.assertEqual(self.status_updates, [{"force": True}])
         self.assertEqual(self._active().material, "PLA")
@@ -826,37 +834,32 @@ class MmuAceExternalSpoolSyncTests(ExternalSpoolControllerCase):
                     self.server._components["kobra"] = component
                 self.assertEqual(self.controller._ext_spool_mqtt_target(), expected)
 
-    async def _watch_tick(self):
-        """One pass of the controller's external spool setting watch."""
-        sleeps = []
-
-        async def sleep(_):
-            sleeps.append(1)
-            if len(sleeps) > 1:
-                raise asyncio.CancelledError
-        with mock.patch.object(MODULE.asyncio, "sleep", sleep):
-            with self.assertRaises(asyncio.CancelledError):
-                await self.controller._watch_ext_filament()
-
     async def test_an_external_spool_edited_on_the_printer_clears_the_pick(self):
         # Sync back: the screen wins. Our own push landing is not an edit.
-        for label, sync_on in (("sync on", True), ("sync off", False)):
+        cases = [
+            # (label, sync, sync back, pick cleared)
+            ("sync and sync back on", True, True, True),
+            ("sync back off", True, False, False),
+            ("sync off", False, True, False),
+        ]
+        for label, sync_on, sync_back, cleared in cases:
             with self.subTest(label):
                 self._new_controller()
+                self.controller.bypass.sync_back = sync_back
                 if not sync_on:
                     self.controller.bypass.printer_filament_sync = None
                 await self._update(ext_spool=1, filament_present=1)
                 self.spools[23] = _spool(23, material="PETG", color_hex="ff8800")
                 await self._pick(23)
                 self._write_ext("PETG", [255, 136, 0], mtime=1001)  # our push lands
-                await self._update(filament_present=1)
+                await self._written()
                 self.assertEqual(self._active().spool_id, 23)
 
                 self._write_ext("ABS", [0, 255, 0], mtime=1002)  # edited on the screen
-                await self._watch_tick()  # no hub update follows a screen edit
+                await self._written()  # no hub update follows a screen edit
                 await self._run_spawned()
 
-                if sync_on:
+                if cleared:
                     self.assertEqual(self.spoolman.spool_id, None)
                     self.assertEqual((self._active().material, self._active().spool_id), ("ABS", -1))
                 else:

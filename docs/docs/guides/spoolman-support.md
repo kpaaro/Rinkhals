@@ -473,11 +473,26 @@ Off by default. Set it to which of the printer's settings to send:
 
 The touchscreen redraws at once in both cases.
 
-**Edits on the printer win.** Changing a synced setting on the printer screen to a filament that
-is not the assigned spool means another roll went in, so the Spoolman link is dropped: an ACE gate
-forgets its spool (and `spool_auto_match`, if on, picks again from the new material and colour),
-and the external spool clears Spoolman's active spool. Setting it to the spool's own filament
-changes nothing. Edits made while Moonraker is not running are not noticed.
+### Edits on the printer (`printer_filament_sync_back`)
+
+Off by default. With it on, changing a synced setting on the printer screen to a filament that is
+not the assigned spool counts as another roll going in, and the Spoolman link is dropped:
+
+- **ACE gate** (`printer_filament_sync` `ace` or `all`): the gate forgets its spool, and
+  `spool_auto_match`, if on, picks again from the new material and colour.
+- **External spool** (`printer_filament_sync` `external` or `all`): Spoolman's active spool is
+  cleared, and the external spool shows the printer's setting.
+
+```
+[mmu_ace]
+printer_filament_sync: all
+printer_filament_sync_back: True
+```
+
+Setting it to the spool's own filament changes nothing. Edits made while Moonraker is not running
+are not noticed. The external spool setting is watched with inotify (`inotify_simple`, which
+Moonraker installs); if the watch can't be made, Moonraker logs `Can't watch
+/useremain/dev/ext_filament` and screen edits of the external spool are not picked up.
 
 ```
 [mmu_ace]

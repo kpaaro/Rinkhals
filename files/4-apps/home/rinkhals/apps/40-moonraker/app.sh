@@ -35,6 +35,7 @@ debug() {
 
     cp -rf kobra.py moonraker/moonraker/components/kobra.py
     cp -rf mmu_ace.py moonraker/moonraker/components/mmu_ace.py
+    cp -rf file_watch.py moonraker/moonraker/components/file_watch.py
     cp -rf mmu_ace_printer_filament_sync.py moonraker/moonraker/components/mmu_ace_printer_filament_sync.py
     cp -rf mmu_bypass.py moonraker/moonraker/components/mmu_bypass.py
     cp -rf mmu_ace_spool_store.py moonraker/moonraker/components/mmu_ace_spool_store.py

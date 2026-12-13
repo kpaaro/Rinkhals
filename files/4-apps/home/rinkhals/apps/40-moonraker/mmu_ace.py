@@ -39,7 +39,7 @@ from typing import (
 
 # Import at runtime for actual use
 from ..common import WebRequest, APITransport, RequestType
-from .mmu_bypass import EXT_FILAMENT_POLL_S, EXTRUDER_HINT, GATE_EDIT_HINT, NO_FILAMENT, FilamentInfo, MmuBypass, MmuBypassCommands, SpoolSource
+from .mmu_bypass import EXTRUDER_HINT, GATE_EDIT_HINT, NO_FILAMENT, FilamentInfo, MmuBypass, MmuBypassCommands, SpoolSource
 from .mmu_ace_spool_store import MmuAceSpoolStore
 from .mmu_ace_printer_filament_sync import ExtSpoolMaterial, MqttTarget, PrinterFilamentSyncScope
 from .mmu_ace_sku import SkuFormat, SkuIdSetting, parse_sku_id_formats
@@ -649,7 +649,8 @@ class MmuAceController:
                  auto_match_mode: str = SpoolAutoMatch.OFF,
                  sku_spool_id=SkuIdSetting.OFF,
                  vendor_prefixes: Optional[dict] = None,
-                 printer_filament_sync: PrinterFilamentSyncScope = PrinterFilamentSyncScope.OFF):
+                 printer_filament_sync: PrinterFilamentSyncScope = PrinterFilamentSyncScope.OFF,
+                 printer_filament_sync_back: bool = False):
         self.server = server
         self.eventloop = self.server.get_event_loop()
         self._last_status_update = 0.0
@@ -674,6 +675,9 @@ class MmuAceController:
         # [mmu_ace] printer_filament_sync: ace or all - a Spoolman spool assigned
         # to an untagged gate also sets that slot's material and colour on the printer.
         self._printer_filament_sync = printer_filament_sync
+        # [mmu_ace] printer_filament_sync_back: an edit on the printer screen
+        # that is not the synced spool drops the spool (within the sync's scope).
+        self._printer_filament_sync_back = printer_filament_sync_back
         # Sync back, same option: an untagged slot edited on the printer screen
         # to something other than its spool means another roll went in. Per
         # gate, the slot as last seen with its assignment, and what the
@@ -768,13 +772,12 @@ class MmuAceController:
             # The printer's own gkapi; a remote host has none we can reach.
             ext_spool_target=(self._ext_spool_mqtt_target
                               if printer_filament_sync.external and host is None else None),
+            sync_back=printer_filament_sync_back,
         )
 
         # Start periodic cache cleanup task (runs every 60 seconds)
         # Removes expired temperature cache entries to prevent slow memory leak
         self._cache_cleanup_task = asyncio.create_task(self._periodic_cache_cleanup())
-        # The external spool setting changes on the screen without a hub update.
-        self._ext_filament_watch_task = asyncio.create_task(self._watch_ext_filament())
 
         # Reading the store is async and __init__ is not, so it runs as a task.
         # Assignments land a moment after startup and are picked up by the first
@@ -1044,18 +1047,6 @@ class MmuAceController:
                 self._cleanup_expired_cache_entries()
             except Exception as e:
                 logging.error(f"Cache cleanup failed: {e}")
-
-    async def _watch_ext_filament(self):
-        """Re-read the printer's external spool setting while it is in use, so
-        a screen edit shows (and, with printer_filament_sync, wins) without
-        waiting for an unrelated hub update."""
-        while True:
-            await asyncio.sleep(EXT_FILAMENT_POLL_S)
-            try:
-                if self.bypass.in_use and self.bypass.recheck_ext_filament():
-                    self._handle_status_update(force=True)
-            except Exception as e:
-                logging.error(f"[mmu_ace] External spool setting check failed: {e}")
 
     def set_ace(self, ace: MmuAce):
         self.ace = ace
@@ -2027,7 +2018,8 @@ class MmuAceController:
         recorded. A change to what the spool looks like on the printer - our
         own push, or a hand edit to match it - is taken as the new normal.
         """
-        if not self._printer_filament_sync.ace or gate.rfid == RFID_TAGGED:
+        if (not self._printer_filament_sync_back or not self._printer_filament_sync.ace
+                or gate.rfid == RFID_TAGGED):
             self._slot_seen.pop(gate_index, None)
             return False
         slot = (gate.material, tuple(list(gate.color or [])[:3]))
@@ -2106,8 +2098,8 @@ class MmuAceController:
         self._recheck_at = None
         # Every task but the cache cleanup is started through _spawn, so is in
         # _background_tasks; the cleanup loop uses asyncio.create_task.
-        for task in list(self._background_tasks) + [self._cache_cleanup_task,
-                                                     self._ext_filament_watch_task]:
+        self.bypass.close()
+        for task in list(self._background_tasks) + [self._cache_cleanup_task]:
             if task is not None and not task.done():
                 task.cancel()
         self._plan_load_task = None
@@ -2672,6 +2664,9 @@ class MmuAcePatcher:
             logging.warning(f"[mmu_ace] Unknown printer_filament_sync '{raw_filament_sync}', "
                             f"using '{PrinterFilamentSyncScope.OFF}'. "
                             f"Valid: {', '.join(PrinterFilamentSyncScope)}")
+        # And back: an edit on the printer screen that is not the synced spool
+        # means another roll went in, so the spool is dropped. Off by default.
+        filament_sync_back = config.getboolean("printer_filament_sync_back", False)
         raw_auto_match = config.get("spool_auto_match", SpoolAutoMatch.OFF).strip().lower()
         auto_match_mode = SpoolAutoMatch.parse(raw_auto_match)
         if auto_match_mode != raw_auto_match:
@@ -2693,13 +2688,15 @@ class MmuAcePatcher:
         # One line saying what was actually loaded: the first thing to check when
         # tags are not being bound is whether the setting reached Moonraker at all.
         logging.info(f"[mmu_ace] sku_spool_id: {', '.join(sorted(sku_spool_id)) or 'off'}, "
-                     f"spool_auto_match: {auto_match_mode}, printer_filament_sync: {filament_sync}")
+                     f"spool_auto_match: {auto_match_mode}, printer_filament_sync: {filament_sync}, "
+                     f"printer_filament_sync_back: {filament_sync_back}")
 
         self.ace_controller = MmuAceController(self.server, host, spool_forget_after=spool_forget_after,
                                                auto_match_mode=auto_match_mode,
                                                sku_spool_id=sku_spool_id,
                                                vendor_prefixes=vendor_prefixes,
-                                               printer_filament_sync=filament_sync)
+                                               printer_filament_sync=filament_sync,
+                                               printer_filament_sync_back=filament_sync_back)
         self.ace_controller._on_ace_disabled = self._reset_mmu_status_cache
         # The bypass follows Spoolman's active spool while the external spool is in use.
         self.server.register_event_handler(

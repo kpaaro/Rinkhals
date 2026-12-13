@@ -160,7 +160,8 @@ jobs:
           python-version: '3.11'
 
       - name: Install pytest
-        run: python -m pip install --quiet pytest
+        # inotify_simple: Moonraker's own dependency, used by file_watch.py.
+        run: python -m pip install --quiet pytest inotify_simple
 
       - name: Run tests
         run: python -m pytest tests/ -q

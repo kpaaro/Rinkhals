@@ -14,6 +14,7 @@ imports; what it needs from the controller is passed in as callables.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -25,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine, Optional
 if TYPE_CHECKING:
     from .mmu_ace_spoolman_client import SpoolInfo
 
+from .file_watch import FileWatch
 from .mmu_ace_printer_filament_sync import ExtSpoolInfo, ExtSpoolMaterial, PrinterFilamentSync, NotInLanMode, MqttTarget
 
 
@@ -39,9 +41,6 @@ EXTRUDER_HINT = "Load and unload it at the extruder."
 # its screen: {"type": "PLA", "color": [r, g, b]}. Written by gkapi; read here
 # only, since gkapi keeps its own copy in memory and never re-reads it.
 EXT_FILAMENT_PATH = "/useremain/dev/ext_filament"
-# How often the controller re-reads it while the external spool is in use. A
-# screen edit only writes the file: no hub update follows (checked on a KS1).
-EXT_FILAMENT_POLL_S = 3.0
 
 
 # Colour helpers: private copies of mmu_ace's, which this module cannot import
@@ -162,6 +161,7 @@ class MmuBypass:
         reset_status_cache: Callable[[], None],
         retry_s: float,
         ext_spool_target: Optional[Callable[[], Optional[MqttTarget]]] = None,
+        sync_back: bool = False,
     ) -> None:
         self._spools = spools
         self._spawn = spawn
@@ -169,6 +169,9 @@ class MmuBypass:
         self._reset_status_cache = reset_status_cache
         # How long a failed or empty spool lookup is left alone.
         self._retry_s = retry_s
+        # [mmu_ace] printer_filament_sync_back: an edit of the printer's
+        # external spool setting that is not the pick clears the pick.
+        self.sync_back = sync_back
 
         # External spool mode: no ACE connected and GoKlipper reports the
         # external spool in use. mmu_ace reports it as the bypass gate.
@@ -194,6 +197,9 @@ class MmuBypass:
         self._spool_info: FilamentInfo = NO_FILAMENT
         self._ext_filament: FilamentInfo = NO_FILAMENT
         self._ext_filament_mtime: Optional[float] = None
+        # Watches EXT_FILAMENT_PATH while the mode is on. A screen edit only
+        # rewrites the file (checked on a KS1): no hub update follows.
+        self._ext_watch: Optional[FileWatch] = None
         # The bypass spool being fetched, and when its last fetch failed.
         self._spool_fetching: Optional[int] = None
         self._spool_failed_at: Optional[float] = None
@@ -266,7 +272,13 @@ class MmuBypass:
 
         # A stat per hub update: the screen setting can change at any time and
         # nothing announces it.
-        ext_changed = active and self.recheck_ext_filament(edit_check=not mode_changed)
+        ext_changed = False
+        if mode_changed:
+            if active:
+                ext_changed = self._read_ext_filament()
+                self._start_ext_watch()
+            else:
+                self.close()
 
         return mode_changed or (active and (present_changed or ext_changed))
 
@@ -314,15 +326,29 @@ class MmuBypass:
         self._ext_filament = info
         return changed
 
-    def recheck_ext_filament(self, edit_check: bool = True) -> bool:
-        """Re-read the printer's setting; True when it changed. Called per hub
-        update and on a timer (EXT_FILAMENT_POLL_S) while in use. The first
-        read is not an edit: it may predate this Moonraker."""
-        read_before = self._ext_filament_mtime is not None
-        changed = self._read_ext_filament()
-        if changed and read_before and edit_check:
-            self._check_ext_edited_on_printer()
-        return changed
+    def _start_ext_watch(self) -> None:
+        if self._ext_watch is not None:
+            return
+        try:
+            self._ext_watch = FileWatch(asyncio.get_running_loop(), EXT_FILAMENT_PATH,
+                                        self._on_ext_filament_written)
+        except OSError as e:
+            logging.warning(f"[mmu_ace] Can't watch {EXT_FILAMENT_PATH}: {e}; "
+                            "external spool edits on the printer screen won't show")
+
+    def close(self) -> None:
+        """Stop watching the printer's setting (mode off, or Moonraker shutdown)."""
+        if self._ext_watch is not None:
+            self._ext_watch.close()
+            self._ext_watch = None
+
+    def _on_ext_filament_written(self) -> None:
+        """The printer's setting was written: a screen edit, or our own push."""
+        if not self._read_ext_filament():
+            return
+        self._check_ext_edited_on_printer()
+        if self.in_use:
+            self._push_status()
 
     def _check_ext_edited_on_printer(self) -> None:
         """Sync back ([mmu_ace] printer_filament_sync external or all): the
@@ -331,12 +357,14 @@ class MmuBypass:
         Spoolman's active spool is cleared and the bypass shows the printer's
         setting. A change to the pick's own filament (our push) is not an edit.
         """
-        if self.printer_filament_sync is None or self._spool_id is None:
+        if not self.sync_back or self.printer_filament_sync is None or self._spool_id is None:
             return
         pick = self._spool_info
         if not pick.known:
             return
         ext = self._ext_filament
+        if not ext.known:
+            return  # Unreadable: no evidence of an edit.
         material = ExtSpoolMaterial.parse(pick.material)
         if (material is not None and ext.material == material.value
                 and ext.color[:6].upper() == pick.color[:6].upper()):
