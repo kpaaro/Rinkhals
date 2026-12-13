@@ -473,6 +473,12 @@ Off by default. Set it to which of the printer's settings to send:
 
 The touchscreen redraws at once in both cases.
 
+**Edits on the printer win.** Changing a synced setting on the printer screen to a filament that
+is not the assigned spool means another roll went in, so the Spoolman link is dropped: an ACE gate
+forgets its spool (and `spool_auto_match`, if on, picks again from the new material and colour),
+and the external spool clears Spoolman's active spool. Setting it to the spool's own filament
+changes nothing. Edits made while Moonraker is not running are not noticed.
+
 ```
 [mmu_ace]
 printer_filament_sync: all
@@ -508,6 +514,8 @@ Every send is logged in `moonraker.log`:
 | `Gate N: printer slot set to PLA #FF8800 (spool M)` | ACE slot set from its Spoolman spool. |
 | `Gate N: spool M material '...' or its colour has no match on the printer screen` | Material not on the screen's list, or no colour; slot left as it is. |
 | `Gate N: could not set the printer slot to spool M: ...` | The printer refused the slot edit. |
+| `Gate N: slot changed on the printer (...), forgetting its Spoolman ID` | Slot edited on the screen; assignment dropped. |
+| `External spool changed on the printer to ..., not spool M: clearing Spoolman's active spool` | External spool edited on the screen; pick cleared. |
 
 ## Troubleshooting
 

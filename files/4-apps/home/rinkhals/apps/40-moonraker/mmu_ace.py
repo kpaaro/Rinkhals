@@ -674,6 +674,12 @@ class MmuAceController:
         # [mmu_ace] printer_filament_sync: ace or all - a Spoolman spool assigned
         # to an untagged gate also sets that slot's material and colour on the printer.
         self._printer_filament_sync = printer_filament_sync
+        # Sync back, same option: an untagged slot edited on the printer screen
+        # to something other than its spool means another roll went in. Per
+        # gate, the slot as last seen with its assignment, and what the
+        # assigned spool looks like on the printer (what a push sets).
+        self._slot_seen: dict[int, tuple[str, tuple[int, ...]]] = {}
+        self._slot_spool: dict[int, tuple[str, tuple[int, ...]]] = {}
 
         # Off unless asked for; see MmuAceSpoolMatcher for how a gate is matched.
         # The SKU format, with the user's vendor codes; shared with the matcher so
@@ -1990,8 +1996,38 @@ class MmuAceController:
                 # Offer the new roll now. Waiting for the next rebuild can mean
                 # waiting indefinitely: an idle printer sends no hub updates.
                 self._maybe_auto_match(gate_index, gate, sku)
+            elif self._slot_edited_on_printer(gate_index, gate):
+                self._manual_spool_overrides.pop(gate_index, None)
+                store.forget(gate_index)
+                self._deactivate_if_loaded(gate_index)
+                self._auto_match_seen.pop(gate_index, None)
+                self._maybe_auto_match(gate_index, gate, sku)
         except Exception as e:
             logging.warning(f"[mmu_ace] Spoolman assignment sync failed on gate {gate_index}: {e}")
+
+    def _slot_edited_on_printer(self, gate_index: int, gate) -> bool:
+        """True when an assigned untagged slot was changed on the printer to
+        something other than its spool ([mmu_ace] printer_filament_sync ace or
+        all): the screen wins, so the caller drops the assignment.
+
+        The first sight of a slot after an assignment (or a restart) is only
+        recorded. A change to what the spool looks like on the printer - our
+        own push, or a hand edit to match it - is taken as the new normal.
+        """
+        if not self._printer_filament_sync.ace or gate.rfid == RFID_TAGGED:
+            self._slot_seen.pop(gate_index, None)
+            return False
+        slot = (gate.material, tuple(list(gate.color or [])[:3]))
+        seen = self._slot_seen.get(gate_index)
+        if seen is None or slot == seen or slot == self._slot_spool.get(gate_index):
+            self._slot_seen[gate_index] = slot
+            return False
+        logging.info(f"Gate {gate_index}: slot changed on the printer "
+                     f"({seen[0]} {list(seen[1])} -> {slot[0]} {list(slot[1])}), "
+                     "forgetting its Spoolman ID")
+        self._slot_seen.pop(gate_index, None)
+        self._slot_spool.pop(gate_index, None)
+        return True
 
     def _release_unblocked_gates(self):
         """Let go of every gate parked behind another gate's claim that has ended.
@@ -2412,6 +2448,9 @@ class MmuAceController:
 
         self._manual_spool_overrides[gate_index] = spool_id
         self._spool_store.remember(gate_index, spool_id, sku)
+        # A new assignment: its slot is recorded afresh at the next look.
+        self._slot_seen.pop(gate_index, None)
+        self._slot_spool.pop(gate_index, None)
         logging.info(f"Gate {gate_index}: remembered Spoolman ID {spool_id}")
 
     def _forget_spool_assignment(self, gate_index: int):
@@ -2525,6 +2564,8 @@ class MmuAceController:
                          "colour has no match on the printer screen; slot left as it is")
             return
         rgb = hex_to_rgb(info.color[:6])
+        # Before sending: the hub update carrying the push may come before the reply.
+        self._slot_spool[gate_index] = (material.value, tuple(int(c) for c in rgb))
         if gate.material == material.value and list(gate.color or [])[:3] == list(rgb):
             return
         params = {

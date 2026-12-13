@@ -263,7 +263,10 @@ class MmuBypass:
 
         # A stat per hub update: the screen setting can change at any time and
         # nothing announces it.
+        read_before = self._ext_filament_mtime is not None
         ext_changed = active and self._read_ext_filament()
+        if ext_changed and read_before and not mode_changed:
+            self._check_ext_edited_on_printer()
 
         return mode_changed or (active and (present_changed or ext_changed))
 
@@ -307,6 +310,30 @@ class MmuBypass:
         changed = info != self._ext_filament
         self._ext_filament = info
         return changed
+
+    def _check_ext_edited_on_printer(self) -> None:
+        """Sync back ([mmu_ace] printer_filament_sync external or all): the
+        external spool setting was changed on the printer to something other
+        than the Spoolman pick, so another roll went in. The screen wins:
+        Spoolman's active spool is cleared and the bypass shows the printer's
+        setting. A change to the pick's own filament (our push) is not an edit.
+        """
+        if self.printer_filament_sync is None or self._spool_id is None:
+            return
+        pick = self._spool_info
+        if not pick.known:
+            return
+        ext = self._ext_filament
+        material = ExtSpoolMaterial.parse(pick.material)
+        if (material is not None and ext.material == material.value
+                and ext.color[:6].upper() == pick.color[:6].upper()):
+            return
+        logging.info(f"[mmu_ace] External spool changed on the printer to {ext.material or 'nothing'} "
+                     f"#{ext.color[:6]}, not spool {self._spool_id}: clearing Spoolman's active spool")
+        self._spools.clear_active()
+        self._spool_id = None
+        self._spool_info = NO_FILAMENT
+        self._sync_pending = None
 
     # Spoolman active spool
 

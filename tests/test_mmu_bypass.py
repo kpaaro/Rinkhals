@@ -826,6 +826,30 @@ class MmuAceExternalSpoolSyncTests(ExternalSpoolControllerCase):
                     self.server._components["kobra"] = component
                 self.assertEqual(self.controller._ext_spool_mqtt_target(), expected)
 
+    async def test_an_external_spool_edited_on_the_printer_clears_the_pick(self):
+        # Sync back: the screen wins. Our own push landing is not an edit.
+        for label, sync_on in (("sync on", True), ("sync off", False)):
+            with self.subTest(label):
+                self._new_controller()
+                if not sync_on:
+                    self.controller.bypass.printer_filament_sync = None
+                await self._update(ext_spool=1, filament_present=1)
+                self.spools[23] = _spool(23, material="PETG", color_hex="ff8800")
+                await self._pick(23)
+                self._write_ext("PETG", [255, 136, 0], mtime=1001)  # our push lands
+                await self._update(filament_present=1)
+                self.assertEqual(self._active().spool_id, 23)
+
+                self._write_ext("ABS", [0, 255, 0], mtime=1002)  # edited on the screen
+                await self._update(filament_present=1)
+                await self._run_spawned()
+
+                if sync_on:
+                    self.assertEqual(self.spoolman.spool_id, None)
+                    self.assertEqual((self._active().material, self._active().spool_id), ("ABS", -1))
+                else:
+                    self.assertEqual(self._active().spool_id, 23)
+
     async def test_a_pick_is_sent_with_the_material_the_screen_knows(self):
         cases = [
             ("as is", "PETG", "ff8800", {"type": "PETG", "color": [255, 136, 0]}),

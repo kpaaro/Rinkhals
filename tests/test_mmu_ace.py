@@ -1884,6 +1884,32 @@ class MmuAcePrinterSlotSyncTests(AsyncControllerTestBase):
             await coro
         self.spawned.clear()
 
+    def _slot_reads(self, material, rgb):
+        """A hub update in which gate 0's slot holds material and rgb."""
+        hub = build_mixed_hub()
+        hub["filament_hubs"][0]["slots"][0].update(type=material, color=list(rgb))
+        self.controller._set_ace_status(hub)
+
+    async def test_a_slot_edited_on_the_printer_drops_its_spool(self):
+        # Sync back: the screen wins. Our own push landing is not an edit.
+        cases = [
+            # (label, scope, assignment kept after the edit)
+            ("sync for ACE slots", self.Scope.ACE, False),
+            ("sync for the external spool only", self.Scope.EXTERNAL, True),
+        ]
+        for label, scope, kept in cases:
+            with self.subTest(label):
+                await self._fresh()
+                self.controller._printer_filament_sync = scope
+                self._spool(23, "PLA", "FF8800")
+                await self._assign(0, 23)
+                self._slot_reads("PLA", (255, 136, 0))  # our push lands
+                self.assertEqual(self.controller._manual_spool_overrides.get(0), 23)
+
+                self._slot_reads("ABS", (0, 255, 0))  # edited on the screen
+
+                self.assertEqual(self.controller._manual_spool_overrides.get(0) == 23, kept)
+
     async def test_an_assignment_sets_an_untagged_slot(self):
         for scope in (self.Scope.ACE, self.Scope.ALL):
             with self.subTest(scope):
