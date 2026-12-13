@@ -479,16 +479,6 @@ class MmuAceBypassFilamentTests(ExternalSpoolControllerCase):
         self.assertEqual(self._active().material, "PLA")
         self.assertEqual(self._active().color, "FF0000FF")
 
-    async def test_unchanged_file_is_not_reread(self):
-        self._write_ext(*TPU_SKY)
-        await self._update(ext_spool=1, filament_present=0)
-        self.status_updates.clear()
-
-        with mock.patch.object(BYPASS.json, "load", side_effect=AssertionError("re-read")):
-            await self._update(tracker_filament_present=1)
-
-        self.assertEqual(self.status_updates, [])
-
     async def test_unusable_file_leaves_the_bypass_blank(self):
         cases = {
             "not json": "{not json",
@@ -962,6 +952,7 @@ class MmuAceExternalSpoolSyncTests(ExternalSpoolControllerCase):
         self.assertEqual(self.printer_filament_sync.sent, [{"type": "TPU", "color": [135, 206, 235]}])
 
     async def test_quick_picks_are_sent_in_order(self):
+        self.controller.bypass.sync_back = True
         await self._update(ext_spool=1, filament_present=1)
         self.spools[23] = _spool(23, material="PETG", color_hex="ff0000")
         self.spools[24] = _spool(24, material="ABS", color_hex="00ff00")
@@ -984,10 +975,13 @@ class MmuAceExternalSpoolSyncTests(ExternalSpoolControllerCase):
         self.controller.bypass.on_active_spool_set(24)
         # Bounded: a second sender would wait on release here for ever.
         await asyncio.wait_for(self._run_spawned(), 1)  # fetch 24 -> queued, no 2nd sender
+        self._write_ext("PETG", [255, 0, 0], mtime=1001)  # gkapi saves the first pick
+        await self._written()
         release.set()
         await asyncio.wait_for(sender, 1)
 
         self.assertEqual([p["type"] for p in sent], ["PETG", "ABS"])
+        self.assertEqual(self.spoolman.spool_id, 24)  # not taken for a screen edit
 
     async def test_a_pick_back_to_the_screen_value_still_lands_last(self):
         # Screen says TPU sky blue. Two picks go out while the first send is

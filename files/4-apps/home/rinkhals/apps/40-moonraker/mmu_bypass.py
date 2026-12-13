@@ -270,8 +270,8 @@ class MmuBypass:
             # Spoolman shows up; otherwise only retried after a failed fetch.
             self._refresh_spool(refetch=mode_changed)
 
-        # A stat per hub update: the screen setting can change at any time and
-        # nothing announces it.
+        # Read once as the mode turns on, then watched (_start_ext_watch): a
+        # screen edit rewrites the file and no hub update follows.
         ext_changed = False
         if mode_changed:
             if active:
@@ -332,7 +332,7 @@ class MmuBypass:
         try:
             self._ext_watch = FileWatch(asyncio.get_running_loop(), EXT_FILAMENT_PATH,
                                         self._on_ext_filament_written)
-        except OSError as e:
+        except (OSError, RuntimeError) as e:  # RuntimeError: no running event loop
             logging.warning(f"[mmu_ace] Can't watch {EXT_FILAMENT_PATH}: {e}; "
                             "external spool edits on the printer screen won't show")
 
@@ -359,6 +359,8 @@ class MmuBypass:
         """
         if not self.sync_back or self.printer_filament_sync is None or self._spool_id is None:
             return
+        if self._sending or self._outbox is not None:
+            return  # An earlier pick still landing writes the file too.
         pick = self._spool_info
         if not pick.known:
             return
@@ -480,7 +482,7 @@ class MmuBypass:
                          "external spool setting left as it is")
             return
         info = ExtSpoolInfo(material=material, rgb=_hex_to_rgb(bypass.color[:6]))
-        # The screen may have changed it since the last hub update re-read it.
+        # The screen may have changed it since the watch last saw it.
         self._read_ext_filament()
         current = self._ext_filament
         # Skipped only when nothing is queued or in flight: an earlier pick

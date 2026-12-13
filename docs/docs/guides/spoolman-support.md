@@ -489,8 +489,9 @@ printer_filament_sync: all
 printer_filament_sync_back: True
 ```
 
-Setting it to the spool's own filament changes nothing. Edits made while Moonraker is not running
-are not noticed. The external spool setting is watched with inotify (`inotify_simple`, which
+Setting it to the spool's own filament changes nothing, except on an ACE gate whose assignment was
+restored after a Moonraker restart and not synced since: any edit there drops it. Edits made while
+Moonraker is not running are not noticed. The external spool setting is watched with inotify (`inotify_simple`, which
 Moonraker installs); if the watch can't be made, Moonraker logs `Can't watch
 /useremain/dev/ext_filament` and screen edits of the external spool are not picked up.
 
