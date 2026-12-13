@@ -139,6 +139,9 @@ class DummyHttpClient:
         self.fail = False
         # Status served for GET /v1/spool/<id> in place of the spool, if set.
         self.spool_status = None
+        # Every request() made, as (method, url, body), and the status served.
+        self.sent: list = []
+        self.request_status = 200
 
     # --- inventory -----------------------------------------------------------
 
@@ -176,6 +179,13 @@ class DummyHttpClient:
                 seen.add(f.get("id"))
                 out.append(f)
         return out
+
+    async def request(self, method, url, body=None, **kwargs):
+        """Moonraker's http_client.request; records the call (PATCH here)."""
+        self.sent.append((method, url, body))
+        if self.fail:
+            raise RuntimeError("spoolman unreachable")
+        return DummyHttpResponse({}, status_code=self.request_status)
 
     async def get(self, url, **kwargs):
         self.requested.append(url)

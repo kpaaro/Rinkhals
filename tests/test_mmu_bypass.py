@@ -786,3 +786,56 @@ class MmuAceExternalSpoolPrintDataTests(unittest.TestCase):
             with open(gcode) as f:
                 self.assertEqual(f.read(), "G28\n;T\nG1 X1\n")
         self.assertNotIn("ams_settings", data)
+
+
+class MmuAceExternalSpoolLocationTests(ExternalSpoolControllerCase):
+    """spoolman_location: a spool picked in Spoolman while the external spool is
+    in use gets the external holder as its location, until another pick."""
+
+    EXTERNAL = "Arabella external spool"
+
+    def _new_controller(self):
+        super()._new_controller()
+        self.spoolman = self.server.add_spoolman()
+        self.controller.spool_locations = MODULE.SpoolLocations("Arabella")
+        self.spools.update({7: _spool(7), 8: _spool(8), 23: _spool(23)})
+
+    def _written(self):
+        """(spool ID, location) of every location PATCH, in order."""
+        return [(int(url.rsplit("/", 1)[1]), body["location"])
+                for method, url, body in self.spoolman.http_client.sent
+                if method == "PATCH"]
+
+    async def test_a_pick_moves_the_external_location(self):
+        def ace_roll(controller):
+            controller._manual_spool_overrides[0] = 23
+
+        cases = [
+            ("picked", None, [7], [(7, self.EXTERNAL)]),
+            ("replaced", None, [7, 8], [(7, self.EXTERNAL), (7, ""), (8, self.EXTERNAL)]),
+            ("unpicked", None, [7, None], [(7, self.EXTERNAL), (7, "")]),
+            # Off its gate without a clear first: two writes could land either way.
+            ("ACE roll picked", ace_roll, [23], [(23, self.EXTERNAL)]),
+        ]
+        for label, assign, picks, written in cases:
+            with self.subTest(label):
+                self._new_controller()
+                if assign is not None:
+                    assign(self.controller)
+                await self._update(ext_spool=1, filament_present=1)
+
+                for spool_id in picks:
+                    await self._pick(spool_id)
+
+                self.assertEqual(self._written(), written)
+
+    async def test_switching_feeds_keeps_the_location(self):
+        # The roll stays on the holder while the ACE is back.
+        await self._update(ext_spool=1, filament_present=1)
+        await self._pick(7)
+
+        self.controller._set_ace_status(_external_hub(ext_spool=1))
+        await self._update(filament_hubs=None, ext_spool=1, filament_present=1)
+        await self._run_spawned()
+
+        self.assertEqual(self._written(), [(7, self.EXTERNAL)])

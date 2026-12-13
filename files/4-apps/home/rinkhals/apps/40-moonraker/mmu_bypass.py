@@ -120,6 +120,9 @@ class SpoolSource:
     take_from_ace(spool_id) drops that assignment: the roll moved to the
     external holder.
     clear_active() deactivates Spoolman's active spool.
+    locate_external(spool_id) sets that spool's Spoolman location to the
+    external holder; clear_location(spool_id) clears it (each a no-op with
+    spoolman_location off).
     fetch(spool_id) returns the spool as a FilamentInfo, named like an ACE
     gate; None when Spoolman has no such spool; raises when it cannot answer.
     """
@@ -127,6 +130,8 @@ class SpoolSource:
     in_ace: Callable[[int], bool]
     take_from_ace: Callable[[int], None]
     clear_active: Callable[[], None]
+    locate_external: Callable[[int], None]
+    clear_location: Callable[[int], None]
     fetch: Callable[[int], Awaitable[Optional[FilamentInfo]]]
 
 
@@ -328,11 +333,19 @@ class MmuBypass:
         if not self.in_use:
             return
         before = self.filament
+        before_spool = self._spool_id
         picked = self._active_spool_id()
         if picked is not None and self._spools.in_ace(picked):
             # The roll moved from the ACE to the external holder.
             self._spools.take_from_ace(picked)
         self._refresh_spool()
+        # Only here, on a pick: not on a mode switch or a restart, which leave
+        # the roll where it was.
+        if self._spool_id != before_spool:
+            if before_spool is not None:
+                self._spools.clear_location(before_spool)
+            if self._spool_id is not None:
+                self._spools.locate_external(self._spool_id)
         if self.filament != before:
             self._push_status()
 

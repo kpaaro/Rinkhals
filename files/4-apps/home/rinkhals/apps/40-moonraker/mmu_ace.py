@@ -11,6 +11,7 @@ import logging
 import os
 import asyncio
 import shutil
+import socket
 import sys
 import time
 import traceback
@@ -20,11 +21,13 @@ import functools
 from collections import OrderedDict
 from dataclasses import dataclass, asdict
 from enum import Enum
+from string import Template
 from types import NoneType
 
 from typing import (
     TYPE_CHECKING,
     Any,
+    ClassVar,
     Union,
     Optional,
     Dict,
@@ -625,6 +628,38 @@ class _ParkedGate:
     spool_id: Optional[int] = None
 
 
+@dataclass(frozen=True)
+class SpoolLocations:
+    """The Spoolman spool `location` mmu_ace writes for a spool it placed
+    (spoolman_location). name is spoolman_location_name, the hostname unless set.
+
+    ace and slot count from 1, as printed on the ACE: ACE = filament hub id + 1,
+    slot = position on that unit + 1. Happy Hare's gate numbers count from 0
+    across all units, so gate 5 is ACE 2 slot 2.
+    """
+    ACE_SLOT: ClassVar[Template] = Template("$location_name ACE $ace slot $slot")
+    EXTERNAL: ClassVar[Template] = Template("$location_name external spool")
+    # Spoolman's "no location".
+    CLEARED: ClassVar[str] = ""
+
+    name: str
+
+    @classmethod
+    def from_config(cls, config: ConfigHelper) -> Optional["SpoolLocations"]:
+        """[mmu_ace] spoolman_location: off (default) or on, and
+        spoolman_location_name, the hostname unless set or blank. None when off."""
+        if not config.getboolean("spoolman_location", False):
+            return None
+        name: str = config.get("spoolman_location_name", "").strip()
+        return cls(name or socket.gethostname())
+
+    def ace_slot(self, ace: int, slot: int) -> str:
+        return self.ACE_SLOT.substitute(location_name=self.name, ace=ace, slot=slot)
+
+    def external(self) -> str:
+        return self.EXTERNAL.substitute(location_name=self.name)
+
+
 class MmuAceController:
     ace: MmuAce
     server: Any
@@ -642,8 +677,12 @@ class MmuAceController:
                  spool_forget_after: float = MmuAceSpoolStore.DEFAULT_FORGET_AFTER_S,
                  auto_match_mode: str = SpoolAutoMatch.OFF,
                  sku_spool_id=SkuIdSetting.OFF,
-                 vendor_prefixes: Optional[dict] = None):
+                 vendor_prefixes: Optional[dict] = None,
+                 spool_locations: Optional[SpoolLocations] = None):
         self.server = server
+        # Where a placed spool is said to be in Spoolman; None leaves its
+        # location alone (spoolman_location off).
+        self.spool_locations = spool_locations
         self.eventloop = self.server.get_event_loop()
         self._last_status_update = 0.0
         self._status_update_task: Optional[asyncio.Task] = None
@@ -743,6 +782,8 @@ class MmuAceController:
                 in_ace=lambda spool_id: self._spool_in_ace(spool_id),
                 take_from_ace=lambda spool_id: self._take_spool_from_ace(spool_id),
                 clear_active=lambda: self._deactivate_spoolman(),
+                locate_external=lambda spool_id: self._locate_external(spool_id),
+                clear_location=lambda spool_id: self._clear_spool_location(spool_id),
                 fetch=lambda spool_id: self._fetch_filament(spool_id),
             ),
             spawn=lambda coro: self._spawn(coro),
@@ -841,10 +882,65 @@ class MmuAceController:
         for gate_index in self._ace_gates_holding(spool_id):
             logging.warning(f"[mmu_ace] Spool {spool_id} moved from gate {gate_index} to the "
                             "external spool, clearing the gate assignment")
-            self._forget_spool_assignment(gate_index)
+            # Not cleared: the pick that moved it writes the external location.
+            self._forget_spool_assignment(gate_index, clear_location=False)
             gate_lookup = self._get_gate_by_index(gate_index)
             if gate_lookup:
                 gate_lookup[1].spool_id = 0
+
+    def _write_spool_location(self, spool_id: int, location: str) -> None:
+        """Set a spool's Spoolman location in the background, if spoolman_location
+        is on and there is a Spoolman. Writes go out in the order asked for."""
+        if self.spool_locations is None or not self.spoolman.configured:
+            return
+        self._spawn(self._send_spool_location(spool_id, location))
+
+    async def _send_spool_location(self, spool_id: int, location: str) -> None:
+        try:
+            await self.spoolman.set_spool_location(spool_id, location)
+        except Exception as e:
+            logging.warning(f"[mmu_ace] Spoolman location of spool {spool_id} "
+                            f"not set to '{location}': {e}")
+
+    def _locate_in_gate(self, gate_index: int, spool_id: int) -> None:
+        """Say in Spoolman that the spool is in this gate's ACE slot."""
+        if self.spool_locations is None:
+            return
+        place = self._ace_slot_of(gate_index)
+        if place is None:
+            return
+        ace, slot = place
+        self._write_spool_location(spool_id, self.spool_locations.ace_slot(ace, slot))
+
+    def _locate_external(self, spool_id: int) -> None:
+        """Say in Spoolman that the spool is on the external holder."""
+        if self.spool_locations is None:
+            return
+        self._write_spool_location(spool_id, self.spool_locations.external())
+
+    def _clear_spool_location(self, spool_id: int) -> None:
+        """Clear a spool's Spoolman location once it left the printer: kept
+        while an ACE gate still holds it, which then says where it is."""
+        if self._spool_in_ace(spool_id):
+            return
+        self._write_spool_location(spool_id, SpoolLocations.CLEARED)
+
+    def _ace_slot_of(self, gate_index: int) -> Optional[Tuple[int, int]]:
+        """(ACE, slot) for a global gate index, both counted from 1; None when
+        no unit has that gate."""
+        first = 0
+        for unit in self.ace.units:
+            if gate_index < first + len(unit.gates):
+                return unit.id + 1, gate_index - first + 1
+            first += len(unit.gates)
+        return None
+
+    def _assigned_spool(self, gate_index: int) -> Optional[int]:
+        """The spool assigned to a gate, live or remembered; None for none."""
+        spool_id = self._manual_spool_overrides.get(gate_index)
+        if spool_id is None:
+            spool_id = self._spool_store.entries.get(gate_index, {}).get("spool_id")
+        return spool_id or None
 
     async def _fetch_filament(self, spool_id: int) -> Optional[FilamentInfo]:
         """A Spoolman spool as a FilamentInfo, named the way the ACE gates are;
@@ -1917,8 +2013,7 @@ class MmuAceController:
             if store.empty_too_long(gate_index, present):
                 if gate_index in self._manual_spool_overrides or gate_index in store.entries:
                     logging.info(f"Gate {gate_index}: empty for a while, forgetting its Spoolman ID")
-                self._manual_spool_overrides.pop(gate_index, None)
-                store.forget(gate_index)
+                self._forget_spool_assignment(gate_index)
                 self._deactivate_if_loaded(gate_index)
                 return
 
@@ -1961,8 +2056,7 @@ class MmuAceController:
                 logging.info(f"Gate {gate_index}: spool changed "
                              f"({previous or 'no tag'} -> {sku or 'no tag'}), "
                              "forgetting its Spoolman ID")
-                self._manual_spool_overrides.pop(gate_index, None)
-                store.forget(gate_index)
+                self._forget_spool_assignment(gate_index)
                 self._deactivate_if_loaded(gate_index)
                 # Offer the new roll now. Waiting for the next rebuild can mean
                 # waiting indefinitely: an idle printer sends no hub updates.
@@ -2387,16 +2481,26 @@ class MmuAceController:
             if other_lookup:
                 other_lookup[1].spool_id = 0
 
+        replaced = self._assigned_spool(gate_index)
         self._manual_spool_overrides[gate_index] = spool_id
         self._spool_store.remember(gate_index, spool_id, sku)
         logging.info(f"Gate {gate_index}: remembered Spoolman ID {spool_id}")
+        # One write for a moved spool: the new place, never a clear first, as
+        # two writes for one spool could land in either order.
+        self._locate_in_gate(gate_index, spool_id)
+        if replaced is not None and replaced != spool_id:
+            self._clear_spool_location(replaced)
 
-    def _forget_spool_assignment(self, gate_index: int):
-        """Drop a gate's user-assigned Spoolman ID, if it has one."""
+    def _forget_spool_assignment(self, gate_index: int, clear_location: bool = True):
+        """Drop a gate's user-assigned Spoolman ID, if it has one, and clear
+        that spool's Spoolman location unless clear_location is False."""
+        spool_id = self._assigned_spool(gate_index)
         forgotten = self._manual_spool_overrides.pop(gate_index, None) is not None
         self._spool_store.forget(gate_index)
         if forgotten:
             logging.info(f"Gate {gate_index}: forgot its Spoolman ID")
+        if clear_location and spool_id is not None:
+            self._clear_spool_location(spool_id)
 
     def clear_manual_spool_id(self, gate_index: int) -> bool:
         """Remove a gate's assignment and stop reporting it, effective immediately.
@@ -2556,10 +2660,15 @@ class MmuAcePatcher:
         logging.info(f"[mmu_ace] sku_spool_id: {', '.join(sorted(sku_spool_id)) or 'off'}, "
                      f"spool_auto_match: {auto_match_mode}")
 
+        spool_locations = SpoolLocations.from_config(config)
+        if spool_locations is not None:
+            logging.info(f"[mmu_ace] spoolman_location: on, name '{spool_locations.name}'")
+
         self.ace_controller = MmuAceController(self.server, host, spool_forget_after=spool_forget_after,
                                                auto_match_mode=auto_match_mode,
                                                sku_spool_id=sku_spool_id,
-                                               vendor_prefixes=vendor_prefixes)
+                                               vendor_prefixes=vendor_prefixes,
+                                               spool_locations=spool_locations)
         self.ace_controller._on_ace_disabled = self._reset_mmu_status_cache
         # The bypass follows Spoolman's active spool while the external spool is in use.
         self.server.register_event_handler(
