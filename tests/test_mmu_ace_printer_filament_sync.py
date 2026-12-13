@@ -176,22 +176,5 @@ class ExtSpoolModelTests(unittest.TestCase):
         self.assertIsNone(PRINTER_FILAMENT_SYNC.ExtSpoolMaterial.parse(None))
 
 
-class PrinterFilamentSyncScopeTests(unittest.TestCase):
-    def test_the_setting_picks_which_printer_settings_are_sent(self):
-        Scope = PRINTER_FILAMENT_SYNC.PrinterFilamentSyncScope
-        cases = [
-            # (setting, ACE slots, external spool)
-            ("all", True, True),
-            ("ACE", True, False),
-            (" external ", False, True),
-            ("off", False, False),
-            ("true", False, False),  # unknown, so off
-        ]
-        for raw, ace, external in cases:
-            with self.subTest(raw):
-                scope = Scope.parse(raw)
-                self.assertEqual((scope.ace, scope.external), (ace, external))
-
-
 if __name__ == "__main__":
     unittest.main()

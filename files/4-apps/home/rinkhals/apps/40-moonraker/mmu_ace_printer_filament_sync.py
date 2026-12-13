@@ -27,32 +27,6 @@ PRINTER_FILAMENT_SYNC_MQTT_PORT = 2883
 PRINTER_FILAMENT_SYNC_MQTT_TIMEOUT_S = 5.0
 
 
-class PrinterFilamentSyncScope(StrEnum):
-    """[mmu_ace] printer_filament_sync: which of the printer's filament
-    settings a Spoolman spool is sent to. StrEnum, so a member still equals
-    and prints as the setting's own text."""
-    OFF = "off"  # nothing is sent (the default)
-    ALL = "all"  # ACE slots and the external spool
-    ACE = "ace"  # untagged ACE slots only
-    EXTERNAL = "external"  # the external spool only
-
-    @classmethod
-    def parse(cls, raw) -> "PrinterFilamentSyncScope":
-        """The member for raw, case-insensitive; OFF for anything unknown."""
-        try:
-            return cls(str(raw).strip().lower())
-        except ValueError:
-            return cls.OFF
-
-    @property
-    def ace(self) -> bool:
-        return self in (PrinterFilamentSyncScope.ALL, PrinterFilamentSyncScope.ACE)
-
-    @property
-    def external(self) -> bool:
-        return self in (PrinterFilamentSyncScope.ALL, PrinterFilamentSyncScope.EXTERNAL)
-
-
 class ExtSpoolMaterial(StrEnum):
     """The external spool materials the stock touchscreen offers.
 

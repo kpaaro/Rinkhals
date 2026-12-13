@@ -1828,61 +1828,31 @@ class MmuEjectUnloadGateTests(AsyncControllerTestBase):
         self.assertEqual(ace.filament.pos, self.module.FILAMENT_POS_UNKNOWN)
 
 
-class MmuAcePrinterSlotSyncTests(AsyncControllerTestBase):
-    """[mmu_ace] printer_filament_sync: a Spoolman spool assigned to an untagged
-    gate also sets that slot's material and colour on the printer, through
-    filament_hub/set_filament_info, so the printer knows what is loaded.
-    Gate 0 is untagged PETG white, gate 1 tagged (build_mixed_hub)."""
+class MmuAceSlotSyncBackTests(AsyncControllerTestBase):
+    """[mmu_ace] printer_filament_sync_back: an assigned untagged slot edited on
+    the printer screen means another roll went in, so its spool is dropped.
+    Gate 0 is untagged PETG white (build_mixed_hub)."""
 
-    @property
-    def Scope(self):
-        return self.module.PrinterFilamentSyncScope
-
-    def setUp(self):
-        super().setUp()
-        self._wire()
-
-    async def _fresh(self):
-        """A new controller, wired like setUp's, for one subtest."""
+    async def _fresh(self, sync_back=True):
+        """A new controller with gate 0 assigned spool 23, its slot seen once."""
         self.server = DummyServer()
-        self.controller = self.module.MmuAceController(self.server, host=None)
+        self.controller = self.module.MmuAceController(
+            self.server, host=None, printer_filament_sync_back=sync_back)
         self.controller.ace = self.module.MmuAce()
         self.controller._handle_status_update = lambda *a, **kw: None
         self.controller._set_ace_status(build_mixed_hub())
         await self.controller._load_spool_assignments()
-        self._wire()
-
-    def _wire(self):
-        self.controller._printer_filament_sync = self.Scope.ACE
-        self.spawned = []
-        self.controller._spawn = self.spawned.append
-        self.sent = []
-        self.spools = {}
+        self.controller._spawn = lambda coro: coro.close()
         self.fail_send = False
-
-        async def fetch(spool_id):
-            return self.spools.get(spool_id)
 
         async def send_request(method, params):
             if self.fail_send:
                 raise RuntimeError("gklib refused")
-            self.sent.append((method, params))
             return "ok"
 
-        self.controller._fetch_filament = fetch
         self.controller.printer.send_request = send_request
-
-    def _spool(self, spool_id, material, color):
-        self.spools[spool_id] = self.module.FilamentInfo(
-            filament_name=f"Spool {spool_id}", material=material, color=f"{color}FF", spool_id=spool_id)
-
-    async def _assign(self, gate_index, spool_id, between=None):
-        self.controller.set_manual_spool_id(gate_index, spool_id)
-        if between is not None:
-            between()
-        for coro in self.spawned:
-            await coro
-        self.spawned.clear()
+        self.controller.set_manual_spool_id(0, 23)
+        self._slot_reads("PETG", (255, 255, 255))  # first sight after the assignment
 
     def _slot_reads(self, material, rgb):
         """A hub update in which gate 0's slot holds material and rgb."""
@@ -1891,79 +1861,27 @@ class MmuAcePrinterSlotSyncTests(AsyncControllerTestBase):
         self.controller._set_ace_status(hub)
 
     async def test_a_slot_edited_on_the_printer_drops_its_spool(self):
-        # Sync back: the screen wins. Our own push landing is not an edit.
-        cases = [
-            # (label, scope, sync back, assignment kept after the edit)
-            ("sync for ACE slots", self.Scope.ACE, True, False),
-            ("sync back off", self.Scope.ACE, False, True),
-            ("sync for the external spool only", self.Scope.EXTERNAL, True, True),
-        ]
-        for label, scope, sync_back, kept in cases:
-            with self.subTest(label):
-                await self._fresh()
-                self.controller._printer_filament_sync = scope
-                self.controller._printer_filament_sync_back = sync_back
-                self._spool(23, "PLA", "FF8800")
-                await self._assign(0, 23)
-                self._slot_reads("PLA", (255, 136, 0))  # our push lands
-                self.assertEqual(self.controller._manual_spool_overrides.get(0), 23)
+        for sync_back, kept in ((True, False), (False, True)):
+            with self.subTest(sync_back=sync_back):
+                await self._fresh(sync_back)
 
                 self._slot_reads("ABS", (0, 255, 0))  # edited on the screen
 
                 self.assertEqual(self.controller._manual_spool_overrides.get(0) == 23, kept)
 
-    async def test_an_assignment_sets_an_untagged_slot(self):
-        for scope in (self.Scope.ACE, self.Scope.ALL):
-            with self.subTest(scope):
+    async def test_a_gate_edit_from_moonraker_is_not_a_printer_edit(self):
+        # Fluidd/Mainsail MMU_GATE_MAP writes the slot itself; the hub then reports
+        # the new slot (send ok) or the old one (send failed). Neither is a screen edit.
+        for failed, slot_after in ((False, ("PLA", (255, 136, 0))), (True, ("PETG", (255, 255, 255)))):
+            with self.subTest(failed=failed):
                 await self._fresh()
-                self.controller._printer_filament_sync = scope
-                self._spool(23, "pla", "FF8800")
+                self.fail_send = failed
 
-                await self._assign(0, 23)
+                await self.controller.update_gate(0, status=self.module.GATE_AVAILABLE, material="PLA",
+                                                  color=[255, 136, 0, 255])
+                self._slot_reads(*slot_after)
 
-                self.assertEqual(self.sent, [("filament_hub/set_filament_info", {
-                    "color": {"R": 255, "G": 136, "B": 0}, "id": 0, "index": 0, "type": "PLA"})])
-                self.assertEqual(self._gate(0).material, "PLA")
-                self.assertEqual(self._gate(0).color[:3], [255, 136, 0])
-
-    async def test_assignments_that_are_not_sent(self):
-        def scope(value):
-            def prepare():
-                self.controller._printer_filament_sync = value
-            return prepare
-
-        def reassigned():
-            self.controller._manual_spool_overrides[0] = 99
-
-        cases = [
-            # (label, gate, spool material, colour, prepare, between)
-            ("tagged gate", 1, "PLA", "FF8800", None, None),
-            ("sync off", 0, "PLA", "FF8800", scope(self.Scope.OFF), None),
-            ("sync for the external spool only", 0, "PLA", "FF8800", scope(self.Scope.EXTERNAL), None),
-            ("material the screen lacks", 0, "Nylon-X", "FF8800", None, None),
-            ("slot already holds it", 0, "PETG", "FFFFFF", None, None),
-            ("gate reassigned during the lookup", 0, "PLA", "FF8800", None, reassigned),
-            ("spool not in Spoolman", 0, None, None, None, None),
-        ]
-        for label, gate, material, color, prepare, between in cases:
-            with self.subTest(label):
-                await self._fresh()
-                if material is not None:
-                    self._spool(23, material, color)
-                if prepare is not None:
-                    prepare()
-
-                await self._assign(gate, 23, between)
-
-                self.assertEqual(self.sent, [])
-
-    async def test_a_failed_send_leaves_the_slot(self):
-        self._spool(23, "PLA", "FF8800")
-        self.fail_send = True
-
-        await self._assign(0, 23)
-
-        self.assertEqual(self._gate(0).material, "PETG")
+                self.assertEqual(self.controller._manual_spool_overrides.get(0), 23)
 
 
 class MmuAceSpoolPersistenceTests(AsyncControllerTestBase):

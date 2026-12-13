@@ -351,7 +351,7 @@ class MmuBypass:
             self._push_status()
 
     def _check_ext_edited_on_printer(self) -> None:
-        """Sync back ([mmu_ace] printer_filament_sync external or all): the
+        """Sync back ([mmu_ace] printer_filament_sync_back): the
         external spool setting was changed on the printer to something other
         than the Spoolman pick, so another roll went in. The screen wins:
         Spoolman's active spool is cleared and the bypass shows the printer's
