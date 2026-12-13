@@ -39,7 +39,7 @@ from typing import (
 
 # Import at runtime for actual use
 from ..common import WebRequest, APITransport, RequestType
-from .mmu_bypass import EXTRUDER_HINT, GATE_EDIT_HINT, NO_FILAMENT, FilamentInfo, MmuBypass, MmuBypassCommands, SpoolSource
+from .mmu_bypass import EXT_FILAMENT_POLL_S, EXTRUDER_HINT, GATE_EDIT_HINT, NO_FILAMENT, FilamentInfo, MmuBypass, MmuBypassCommands, SpoolSource
 from .mmu_ace_spool_store import MmuAceSpoolStore
 from .mmu_ace_printer_filament_sync import ExtSpoolMaterial, MqttTarget, PrinterFilamentSyncScope
 from .mmu_ace_sku import SkuFormat, SkuIdSetting, parse_sku_id_formats
@@ -773,6 +773,8 @@ class MmuAceController:
         # Start periodic cache cleanup task (runs every 60 seconds)
         # Removes expired temperature cache entries to prevent slow memory leak
         self._cache_cleanup_task = asyncio.create_task(self._periodic_cache_cleanup())
+        # The external spool setting changes on the screen without a hub update.
+        self._ext_filament_watch_task = asyncio.create_task(self._watch_ext_filament())
 
         # Reading the store is async and __init__ is not, so it runs as a task.
         # Assignments land a moment after startup and are picked up by the first
@@ -1043,6 +1045,18 @@ class MmuAceController:
                 self._cleanup_expired_cache_entries()
             except Exception as e:
                 logging.error(f"Cache cleanup failed: {e}")
+
+    async def _watch_ext_filament(self):
+        """Re-read the printer's external spool setting while it is in use, so
+        a screen edit shows (and, with printer_filament_sync, wins) without
+        waiting for an unrelated hub update."""
+        while True:
+            await asyncio.sleep(EXT_FILAMENT_POLL_S)
+            try:
+                if self.bypass.in_use and self.bypass.recheck_ext_filament():
+                    self._handle_status_update(force=True)
+            except Exception as e:
+                logging.error(f"[mmu_ace] External spool setting check failed: {e}")
 
     def set_ace(self, ace: MmuAce):
         self.ace = ace
@@ -2093,7 +2107,8 @@ class MmuAceController:
         self._recheck_at = None
         # Every task but the cache cleanup is started through _spawn, so is in
         # _background_tasks; the cleanup loop uses asyncio.create_task.
-        for task in list(self._background_tasks) + [self._cache_cleanup_task]:
+        for task in list(self._background_tasks) + [self._cache_cleanup_task,
+                                                     self._ext_filament_watch_task]:
             if task is not None and not task.done():
                 task.cancel()
         self._plan_load_task = None

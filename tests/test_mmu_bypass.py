@@ -826,6 +826,18 @@ class MmuAceExternalSpoolSyncTests(ExternalSpoolControllerCase):
                     self.server._components["kobra"] = component
                 self.assertEqual(self.controller._ext_spool_mqtt_target(), expected)
 
+    async def _watch_tick(self):
+        """One pass of the controller's external spool setting watch."""
+        sleeps = []
+
+        async def sleep(_):
+            sleeps.append(1)
+            if len(sleeps) > 1:
+                raise asyncio.CancelledError
+        with mock.patch.object(MODULE.asyncio, "sleep", sleep):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.controller._watch_ext_filament()
+
     async def test_an_external_spool_edited_on_the_printer_clears_the_pick(self):
         # Sync back: the screen wins. Our own push landing is not an edit.
         for label, sync_on in (("sync on", True), ("sync off", False)):
@@ -841,7 +853,7 @@ class MmuAceExternalSpoolSyncTests(ExternalSpoolControllerCase):
                 self.assertEqual(self._active().spool_id, 23)
 
                 self._write_ext("ABS", [0, 255, 0], mtime=1002)  # edited on the screen
-                await self._update(filament_present=1)
+                await self._watch_tick()  # no hub update follows a screen edit
                 await self._run_spawned()
 
                 if sync_on:

@@ -39,6 +39,9 @@ EXTRUDER_HINT = "Load and unload it at the extruder."
 # its screen: {"type": "PLA", "color": [r, g, b]}. Written by gkapi; read here
 # only, since gkapi keeps its own copy in memory and never re-reads it.
 EXT_FILAMENT_PATH = "/useremain/dev/ext_filament"
+# How often the controller re-reads it while the external spool is in use. A
+# screen edit only writes the file: no hub update follows (checked on a KS1).
+EXT_FILAMENT_POLL_S = 3.0
 
 
 # Colour helpers: private copies of mmu_ace's, which this module cannot import
@@ -263,10 +266,7 @@ class MmuBypass:
 
         # A stat per hub update: the screen setting can change at any time and
         # nothing announces it.
-        read_before = self._ext_filament_mtime is not None
-        ext_changed = active and self._read_ext_filament()
-        if ext_changed and read_before and not mode_changed:
-            self._check_ext_edited_on_printer()
+        ext_changed = active and self.recheck_ext_filament(edit_check=not mode_changed)
 
         return mode_changed or (active and (present_changed or ext_changed))
 
@@ -309,6 +309,16 @@ class MmuBypass:
 
         changed = info != self._ext_filament
         self._ext_filament = info
+        return changed
+
+    def recheck_ext_filament(self, edit_check: bool = True) -> bool:
+        """Re-read the printer's setting; True when it changed. Called per hub
+        update and on a timer (EXT_FILAMENT_POLL_S) while in use. The first
+        read is not an edit: it may predate this Moonraker."""
+        read_before = self._ext_filament_mtime is not None
+        changed = self._read_ext_filament()
+        if changed and read_before and edit_check:
+            self._check_ext_edited_on_printer()
         return changed
 
     def _check_ext_edited_on_printer(self) -> None:
