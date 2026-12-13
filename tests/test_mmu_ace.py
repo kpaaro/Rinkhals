@@ -2,6 +2,7 @@ import asyncio
 import copy
 import logging
 import re
+import socket
 import time
 import types
 import unittest
@@ -4250,6 +4251,170 @@ class MmuAceResetReportsClearedGatesTests(ControllerTestBase):
 
         reported = [g.spool_id for g in self.controller.ace.units[0].gates]
         self.assertEqual(reported[:2], [0, 0])
+
+
+class _LocationConfig:
+    """The two ConfigHelper reads SpoolLocations.from_config makes."""
+
+    def __init__(self, **values):
+        self.values = values
+
+    def getboolean(self, key, default):
+        return self.values.get(key, default)
+
+    def get(self, key, default):
+        return self.values.get(key, default)
+
+
+class MmuAceSpoolmanLocationTests(MatcherTestBase):
+    """spoolman_location: a spool mmu_ace puts in an ACE slot gets that slot as
+    its Spoolman location, and loses it when it leaves."""
+
+    def setUp(self):
+        super().setUp()
+        self.controller.spool_locations = self.module.SpoolLocations("Arabella")
+        self.clock = 1000.0
+        self.controller._spool_store.time_fn = lambda: self.clock
+
+    def _written(self):
+        """(spool ID, location) of every location PATCH, in order."""
+        return [(int(url.rsplit("/", 1)[1]), body["location"])
+                for method, url, body in self.spoolman.http_client.sent
+                if method == "PATCH"]
+
+    async def _start_over(self):
+        """No assignments, the mixed hub, nothing written yet."""
+        self.controller.clear_all_manual_spool_ids()
+        self.controller._spool_store.forget_after = 0
+        await self._rebuild(build_mixed_hub())
+        self.spoolman.http_client.sent.clear()
+
+    def test_location_name_from_config_else_the_hostname(self):
+        cases = [
+            ("off by default", {}, None),
+            ("name set", {"spoolman_location": True, "spoolman_location_name": "Arabella"},
+             "Arabella"),
+            ("name unset", {"spoolman_location": True}, socket.gethostname()),
+            ("name blank", {"spoolman_location": True, "spoolman_location_name": " "},
+             socket.gethostname()),
+        ]
+        for label, values, name in cases:
+            with self.subTest(label):
+                locations = self.module.SpoolLocations.from_config(_LocationConfig(**values))
+
+                self.assertEqual(None if locations is None else locations.name, name)
+
+    async def test_off_writes_no_location(self):
+        self.controller.spool_locations = None
+
+        self.controller.set_manual_spool_id(1, 24)
+        self.controller.clear_manual_spool_id(1)
+        await self.loop.drain()
+
+        self.assertEqual(self.spoolman.http_client.sent, [])
+
+    async def test_assigning_a_gate_writes_its_ace_and_slot(self):
+        two_aces = build_mixed_hub()
+        second = copy.deepcopy(two_aces["filament_hubs"][0])
+        second["id"] = 1
+        two_aces["filament_hubs"].append(second)
+
+        async def auto_match():
+            self.controller._matcher.mode = "unique"
+            self.spoolman.set_catalogue((9, "PETG", "FCF6F6", None))
+            await self._rebuild(self._hub())
+            self.controller._matcher.mode = "off"
+
+        async def by_hand():
+            self.controller.set_manual_spool_id(1, 9)
+
+        async def on_the_second_ace():
+            await self._rebuild(two_aces)
+            self.controller.set_manual_spool_id(5, 9)
+
+        cases = [
+            ("auto-match", auto_match, "Arabella ACE 1 slot 1"),
+            ("by hand", by_hand, "Arabella ACE 1 slot 2"),
+            ("second ACE", on_the_second_ace, "Arabella ACE 2 slot 2"),
+        ]
+        for label, assign, location in cases:
+            with self.subTest(label):
+                await self._start_over()
+
+                await assign()
+                await self.loop.drain()
+
+                self.assertEqual(self._written(), [(9, location)])
+
+    async def test_a_spool_leaving_its_gate_clears_its_location(self):
+        async def cleared():
+            self.controller.clear_manual_spool_id(1)
+
+        async def reset():
+            self.controller.clear_all_manual_spool_ids()
+
+        async def other_spool():
+            self.controller.set_manual_spool_id(1, 31)
+
+        async def tag_swapped():
+            hub = build_mixed_hub()
+            hub["filament_hubs"][0]["slots"][1]["sku"] = "APLARD-201"
+            await self._rebuild(hub)
+
+        async def empty_too_long():
+            self.controller._spool_store.forget_after = 300
+            hub = build_mixed_hub()
+            hub["filament_hubs"][0]["slots"][1]["status"] = "empty"
+            await self._rebuild(hub)
+            self.clock += 301
+            await self._rebuild(hub)
+
+        cases = [
+            ("cleared (SPOOLID=-1)", cleared),
+            ("MMU_GATE_MAP RESET=1", reset),
+            ("another spool assigned", other_spool),
+            ("tag swapped", tag_swapped),
+            ("empty too long", empty_too_long),
+        ]
+        for label, remove in cases:
+            with self.subTest(label):
+                await self._start_over()
+                self.controller.set_manual_spool_id(1, 24)
+                await self.loop.drain()
+                self.spoolman.http_client.sent.clear()
+
+                await remove()
+                await self.loop.drain()
+
+                self.assertIn((24, ""), self._written())
+
+    async def test_a_spool_moved_to_another_gate_gets_one_write(self):
+        # A clear and a set for one spool could reach Spoolman in either order.
+        self.controller.set_manual_spool_id(0, 24)
+        await self.loop.drain()
+        self.spoolman.http_client.sent.clear()
+
+        self.controller.set_manual_spool_id(1, 24)
+        await self.loop.drain()
+
+        self.assertEqual(self._written(), [(24, "Arabella ACE 1 slot 2")])
+
+    async def test_an_assignment_restored_after_a_restart_is_not_written(self):
+        self.server.database.namespaces[MmuAceSpoolPersistenceTests.NAMESPACE] = {
+            MmuAceSpoolPersistenceTests.KEY: {"1": {"spool_id": 24, "sku": "AHPLBK-107"}}
+        }
+        fresh = self.module.MmuAceController(
+            self.server, host=None, spool_locations=self.module.SpoolLocations("Arabella"))
+        fresh.ace = self.module.MmuAce()
+        fresh.eventloop = self.loop
+        fresh._handle_status_update = lambda *a, **kw: None
+        await fresh._load_spool_assignments()
+
+        fresh._set_ace_status(build_mixed_hub())
+        await self.loop.drain()
+
+        self.assertEqual(fresh._manual_spool_overrides.get(1), 24)
+        self.assertEqual(self._written(), [])
 
 
 class MmuAcePackagingTests(unittest.TestCase):

@@ -11,6 +11,7 @@ decides when to make it. The one background job, a spool naming lookup, is
 handed to the caller's spawn.
 """
 
+import asyncio
 import inspect
 import logging
 import time
@@ -161,6 +162,8 @@ class SpoolmanClient:
         # return without asking (cache hit, nothing to ask), which must not be
         # taken for Spoolman having come back.
         self.reachable = True
+        # Serialises set_spool_location, see there.
+        self._location_lock = asyncio.Lock()
 
     @property
     def configured(self) -> bool:
@@ -237,6 +240,28 @@ class SpoolmanClient:
             self.spool_info[spool_id] = SpoolInfo.from_spool(body)
             self._spool_info_failed_at.pop(spool_id, None)
         return body
+
+    async def set_spool_location(self, spool_id: int, location: str) -> None:
+        """Set a spool's location in Spoolman; "" clears it.
+
+        One attempt; raises SpoolmanUnavailable when it failed. Writes go out
+        one at a time in the order made, so the last one asked for is the one
+        Spoolman keeps.
+        """
+        async with self._location_lock:
+            spoolman = self._spoolman()
+            path = f"/v1/spool/{int(spool_id)}"
+            try:
+                response = await spoolman.http_client.request(
+                    "PATCH", f"{spoolman.spoolman_url}{path}", body={"location": location},
+                    connect_timeout=2., request_timeout=4.
+                )
+            except Exception as e:
+                self.reachable = False
+                raise SpoolmanUnavailable(f"{path}: {e}") from e
+            self.reachable = True
+            if response.has_error():
+                raise SpoolmanUnavailable(f"error response {response.status_code} from {path}")
 
     def spool_info_due(self, spool_id: int) -> bool:
         """Whether to ask Spoolman what this spool is called: no fresh answer,

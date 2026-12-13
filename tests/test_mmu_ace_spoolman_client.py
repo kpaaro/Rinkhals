@@ -256,6 +256,35 @@ class SpoolmanClientGetSpoolTests(_ClientTestBase):
         self.assertEqual(len(self.spoolman.http_client.requested), 2)
 
 
+class SpoolmanClientSetLocationTests(_ClientTestBase):
+    def setUp(self):
+        super().setUp()
+        self.spoolman = self._add_spoolman()
+
+    async def test_patches_the_spool(self):
+        await self.client.set_spool_location(7, "Arabella ACE 1 slot 2")
+
+        self.assertEqual(self.spoolman.http_client.sent,
+                         [("PATCH", f"{BASE_URL}/v1/spool/7", {"location": "Arabella ACE 1 slot 2"})])
+
+    async def test_a_failed_write_raises_unavailable(self):
+        def error_status(http):
+            http.request_status = 404
+
+        def transport_failure(http):
+            http.fail = True
+
+        for fail in (error_status, transport_failure):
+            with self.subTest(fail.__name__):
+                fail(self.spoolman.http_client)
+
+                with self.assertRaises(CLIENT.SpoolmanUnavailable):
+                    await self.client.set_spool_location(7, "")
+                self.assertEqual(len(self.spoolman.http_client.sent), 1, "tried once")
+                self.spoolman.http_client.sent.clear()
+                self.spoolman.http_client.fail = False
+
+
 class SpoolmanClientQueryTests(_ClientTestBase):
     def setUp(self):
         super().setUp()

@@ -451,6 +451,52 @@ when it comes back. The next gate load or Spoolman pick sets it again.
 Mainsail and Fluidd do not draw `active_filament` yet. Fluidd shows the Spoolman active spool
 on the bypass; Mainsail colours the filament path from it but names the bypass spool "Unknown".
 
+## Spool location in Spoolman
+
+Rinkhals can keep each spool's **Location** in Spoolman up to date, so the Spoolman UI shows
+which ACE slot or holder each roll is in. It is **off by default**. To turn it on:
+
+```ini
+[mmu_ace]
+spoolman_location: true
+# Optional: the name locations start with. Defaults to the printer's hostname.
+spoolman_location_name: Arabella
+```
+
+The locations written are:
+
+| Where the spool is | Location |
+|---|---|
+| An ACE slot | `<name> ACE <n> slot <m>`, e.g. `Arabella ACE 1 slot 2` |
+| The external spool holder | `<name> external spool`, e.g. `Arabella external spool` |
+
+`<n>` and `<m>` count from **1**, as printed on the ACE: `<n>` is the ACE unit (the first
+ACE is 1), `<m>` the slot on that unit (1 to 4). Happy Hare's **gate numbers** - in Mainsail,
+Fluidd, `MMU_SET_SPOOL GATE=` and the log - count from **0** across all units, four per ACE:
+
+| Gate | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|---|
+| Location | ACE 1 slot 1 | ACE 1 slot 2 | ACE 1 slot 3 | ACE 1 slot 4 | ACE 2 slot 1 | ACE 2 slot 2 | ACE 2 slot 3 | ACE 2 slot 4 |
+
+So "Gate 1" in the log is `ACE 1 slot 2`.
+
+When it is written:
+
+- **Set** when a spool is assigned to a gate: chosen in Mainsail or Fluidd, `MMU_SET_SPOOL`,
+  auto-match, or a tag carrying the spool ID. A spool moved to another gate gets the new slot.
+- **Set** to the external spool when a spool is picked in Spoolman while the external spool is
+  in use, including an ACE roll moved to the holder.
+- **Cleared** (empty) when the spool leaves: its gate is cleared (`SPOOLID=-1`, Mainsail's reset,
+  `MMU_GATE_MAP RESET=1`), another spool is assigned to the gate, a different RFID product is
+  inserted, the gate reads empty for `spool_forget_after` seconds, or another spool (or none) is
+  picked for the external spool.
+- **Left alone** when an assignment is restored after a restart, and when the printer switches
+  between the ACE and the external spool: the roll is still where it was.
+
+A write that fails (Spoolman down, spool deleted) is logged as a warning and not retried; the
+next assignment or clear writes again. A location you type in Spoolman yourself is overwritten
+the next time Rinkhals places or removes that spool.
+
 ## Troubleshooting
 
 | Symptom | Cause |
