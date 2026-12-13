@@ -786,7 +786,7 @@ class MmuAceExternalSpoolSyncTests(ExternalSpoolControllerCase):
         self.controller.bypass.printer_filament_sync = self.printer_filament_sync
         self.spoolman = self.server.add_spoolman()
 
-    def test_printer_filament_sync_option_turns_the_sync_on(self):
+    def test_external_spool_sync_option_turns_the_sync_on(self):
         # [mmu_ace] external_spool_sync, opt-in, and only for this printer's own broker.
         cases = [
             ("on, local", {"host": None, "external_spool_sync": True}, True),
@@ -895,40 +895,31 @@ class MmuAceExternalSpoolSyncTests(ExternalSpoolControllerCase):
                 self.assertEqual(self.printer_filament_sync.sent, [])
                 self.assertNotIn("_send_ext_spool", self.started)
 
-    async def test_a_sent_setting_is_shown_without_a_hub_update(self):
-        # An idle printer sends no hub update, and gkapi may not have written
-        # the file yet: clearing the pick shows what was sent, not the old file.
-        await self._update(ext_spool=1, filament_present=1)
-        self.spools[23] = _spool(23, material="PETG", color_hex="bc2726")
-        await self._pick(23)
-        self.status_updates.clear()
-
-        await self._pick(None)
-
-        self.assertEqual(self._active().material, "PETG")
-        self.assertEqual(self._active().color, "BC2726FF")
-        self.assertEqual(self._active().spool_id, -1)
-        self.assertEqual(self.status_updates, [{"force": True}])
-
-    async def test_a_failed_send_changes_nothing(self):
-        # Not raised: the pick stays the bypass, and the printer's setting is
-        # still the old one once the pick is cleared.
+    async def test_a_cleared_pick_shows_the_last_setting_the_printer_got(self):
+        # An idle printer sends no hub update, and gkapi may not have written the
+        # file yet: a sent pick shows what was sent. A failed send is not raised;
+        # the pick stays the bypass, and the printer still has the old setting.
         cases = [
-            ("not in LAN mode", PRINTER_FILAMENT_SYNC.NotInLanMode("cloud")),
-            ("broker error", PRINTER_FILAMENT_SYNC.PrinterFilamentSyncError("refused")),
+            # (label, send error, shown after the pick is cleared)
+            ("sent", None, ("PETG", "BC2726FF")),
+            ("not in LAN mode", PRINTER_FILAMENT_SYNC.NotInLanMode("cloud"), ("TPU", "87CEEBFF")),
+            ("broker error", PRINTER_FILAMENT_SYNC.PrinterFilamentSyncError("refused"), ("TPU", "87CEEBFF")),
         ]
-        for label, error in cases:
+        for label, error, shown in cases:
             with self.subTest(label):
                 self._new_controller()
                 self.printer_filament_sync.fail = error
                 await self._update(ext_spool=1, filament_present=1)
-                self.spools[23] = _spool(23, material="PETG")
-
+                self.spools[23] = _spool(23, material="PETG", color_hex="bc2726")
                 await self._pick(23)
-
                 self.assertEqual(self._active().spool_id, 23)
+                self.status_updates.clear()
+
                 await self._pick(None)
-                self.assertEqual(self._active().material, "TPU")
+
+                self.assertEqual((self._active().material, self._active().color), shown)
+                self.assertEqual(self._active().spool_id, -1)
+                self.assertEqual(self.status_updates, [{"force": True}])
 
     async def test_the_active_spool_at_start_is_not_sent(self):
         # A screen change made since the pick must survive a Moonraker restart.
