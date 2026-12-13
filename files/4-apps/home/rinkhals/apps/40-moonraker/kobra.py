@@ -14,7 +14,7 @@ import paho.mqtt.client as paho
 
 from ..utils import Sentinel
 from .power import PowerDevice
-from .local_mqtt import MqttTarget, connect_local_broker
+from .local_mqtt import MqttTarget, connect_local_broker, publish_no_ack
 from ..common import WebRequest
 
 from typing import (
@@ -537,31 +537,8 @@ class Kobra:
             }
         })
 
-        mqtt_publish_done = False
-
-        def mqtt_on_connect(client, userdata, flags, reason_code, properties):
-            nonlocal mqtt_publish_done
-            client.publish(
-                f'anycubic/anycubicCloud/v1/slicer/printer/{target.model_id}/{target.device_id}/print',
-                payload=payload,
-                qos=1
-            )
-            mqtt_publish_done = True
-
-        client = paho.Client(protocol = paho.MQTTv5)
-        client.on_connect = mqtt_on_connect
-
-        connect_local_broker(client, target)
-
-        timeout = time.time() + 5
-        while not mqtt_publish_done:
-            if time.time() > timeout:
-                break
-            client.loop(timeout = 0.25)
-
-        client.disconnect()
-
-        if not mqtt_publish_done:
+        topic = f'anycubic/anycubicCloud/v1/slicer/printer/{target.model_id}/{target.device_id}/print'
+        if not publish_no_ack(target, topic, payload, timeout_s=5):
             raise self.server.error('Timeout while trying to cancel print over MQTT')
 
     def _set_exclude_object_file(self, file_path: Optional[str]):

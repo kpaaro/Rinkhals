@@ -924,10 +924,14 @@ class KobraRequestedObjectsTests(unittest.IsolatedAsyncioTestCase):
 class FakeMqttClient:
     """paho client stand-in: connect succeeds and the first loop() runs on_connect."""
     instances: list = []
+    broker = "ack"  # "ack", "silent" or "drop": what loop() does to a pending publish
 
-    def __init__(self, protocol=None):
+    def __init__(self, client_id=None, protocol=None):
+        self.client_id = client_id
         self.protocol = protocol
+        self.acked = False
         self.on_connect = None
+        self.on_disconnect = None
         self.on_message = None
         self.subscribed = []
         self.login = None
@@ -947,16 +951,28 @@ class FakeMqttClient:
 
     def publish(self, topic, payload=None, qos=0):
         self.published.append((topic, qos))
+        return types.SimpleNamespace(is_published=lambda: self.acked)
 
     def loop(self, timeout=None):
+        if self.broker == "ack":
+            self.acked = bool(self.published)
+        elif self.broker == "drop":
+            self.on_disconnect(self, None, 7)
         if not self.connected:
             self.connected = True
-            self.on_connect(self, None, None, 0, None)
+            if self.on_connect is not None:
+                self.on_connect(self, None, None, 0, None)
         elif self.on_message is not None:
             self.on_message(self, None, types.SimpleNamespace(payload=b'{"state": "printing"}'))
 
     def disconnect(self):
         pass
+
+
+def fake_paho():
+    # kobra binds the paho stub module at import; local_mqtt imports it lazily.
+    return mock.patch.multiple(sys.modules["paho.mqtt.client"], create=True,
+                               Client=FakeMqttClient, MQTTv5=5)
 
 
 class KobraLocalMqttTests(unittest.TestCase):
@@ -993,12 +1009,11 @@ class KobraLocalMqttTests(unittest.TestCase):
                       ["anycubic/anycubicCloud/v1/printer/public/20025/dev1/print/report"]),
             "stop": (lambda kobra, target: kobra.mqtt_stop_print(target), []),
         }
-        paho = types.SimpleNamespace(Client=FakeMqttClient, MQTTv5=5)
         for name, (send, subscribed) in cases.items():
             with self.subTest(name):
                 kobra = self._kobra()
                 FakeMqttClient.instances = []
-                with mock.patch.object(self.module, "paho", paho):
+                with fake_paho():
                     send(kobra, kobra.mqtt_target())
 
                 client, = FakeMqttClient.instances
@@ -1006,6 +1021,23 @@ class KobraLocalMqttTests(unittest.TestCase):
                 self.assertEqual(client.login, ("user", "pass"))
                 self.assertEqual(client.subscribed, subscribed)
                 self.assertEqual(client.published, [(print_topic, 1)])
+
+    def test_publish_acked(self):
+        local_mqtt = sys.modules["testsupport.moonraker.components.local_mqtt"]
+        target = local_mqtt.MqttTarget("20025", "dev1", "user", "pass")
+        for broker, raises in (("ack", False), ("silent", True), ("drop", True)):
+            with self.subTest(broker):
+                FakeMqttClient.instances = []
+                with fake_paho(), mock.patch.object(FakeMqttClient, "broker", broker):
+                    if raises:
+                        with self.assertRaises(local_mqtt.LocalMqttError):
+                            local_mqtt.publish_acked(target, "t/extfilbox", "{}", 0.05, client_id="dev1-x")
+                    else:
+                        local_mqtt.publish_acked(target, "t/extfilbox", "{}", 0.05, client_id="dev1-x")
+                client, = FakeMqttClient.instances
+                self.assertEqual(client.client_id, "dev1-x")
+                self.assertEqual(client.address, ("127.0.0.1", 2883))
+                self.assertEqual(client.published, [("t/extfilbox", 1)])
 
 
 if __name__ == "__main__":

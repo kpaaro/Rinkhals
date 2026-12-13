@@ -2,17 +2,28 @@
 
 The broker listens on 127.0.0.1:2883. Its login is the device account in
 /userdata/app/gk/config/device_account.json, read by kobra. Clients here use
-paho, which only the printer's Moonraker has; this module does not import it,
-so code that the tests load without paho can use it.
+paho, which only the printer's Moonraker has, so it is imported inside the
+functions that need it: code that the tests load without paho can import this
+module.
+
+The publish helpers block: run them off Moonraker's event loop when that
+matters. They drive the paho loop themselves (no loop_start()), so paho never
+reconnects on its own.
 """
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 
 LOCAL_MQTT_HOST = "127.0.0.1"
 LOCAL_MQTT_PORT = 2883
+LOOP_STEP_S = 0.25
+
+
+class LocalMqttError(Exception):
+    """A publish on the local broker did not go through."""
 
 
 @dataclass(frozen=True)
@@ -29,3 +40,69 @@ def connect_local_broker(client: Any, target: MqttTarget) -> None:
     """Log a paho client in to the local broker and connect it (blocking)."""
     client.username_pw_set(target.username, target.password)
     client.connect(LOCAL_MQTT_HOST, LOCAL_MQTT_PORT)
+
+
+def publish_no_ack(target: MqttTarget, topic: str, payload: str, timeout_s: float) -> bool:
+    """Connect, publish at QoS 1 once connected, disconnect. Fire and forget.
+
+    True once publish() was called within timeout_s; the broker's ack is not
+    awaited, so the message may still be in flight when the client disconnects.
+    Uses paho's default client id.
+    """
+    import paho.mqtt.client as paho
+
+    published = False
+
+    def on_connect(client: Any, userdata: Any, flags: Any, reason_code: Any, properties: Any) -> None:
+        nonlocal published
+        client.publish(topic, payload=payload, qos=1)
+        published = True
+
+    client = paho.Client(protocol=paho.MQTTv5)
+    client.on_connect = on_connect
+    connect_local_broker(client, target)
+
+    deadline = time.time() + timeout_s
+    while not published:
+        if time.time() > deadline:
+            break
+        client.loop(timeout=LOOP_STEP_S)
+
+    client.disconnect()
+    return published
+
+
+def publish_acked(target: MqttTarget, topic: str, payload: str, timeout_s: float,
+                  client_id: Optional[str] = None) -> None:
+    """Connect, publish at QoS 1, wait for the broker's ack, disconnect.
+
+    Raises LocalMqttError when the broker closes the connection or does not
+    ack within timeout_s. The broker allows one session per client id and
+    drops the older one, so pass an id of your own, never gkapi's or
+    cloud2lan-bridge's; None uses paho's default (a random id).
+    """
+    import paho.mqtt.client as paho
+
+    if client_id is None:
+        client = paho.Client(protocol=paho.MQTTv5)
+    else:
+        client = paho.Client(client_id=client_id, protocol=paho.MQTTv5)
+    dropped: list[str] = []
+
+    # paho 1.x callback signature, as kobra.py's clients use.
+    def on_disconnect(client: Any, userdata: Any, rc: Any, properties: Any = None) -> None:
+        dropped.append(str(rc))
+
+    client.on_disconnect = on_disconnect
+    connect_local_broker(client, target)
+    try:
+        message = client.publish(topic, payload=payload, qos=1)
+        deadline = time.monotonic() + timeout_s
+        while not message.is_published():
+            if dropped:
+                raise LocalMqttError(f"broker closed the connection: {dropped[0]}")
+            if time.monotonic() > deadline:
+                raise LocalMqttError(f"publish to {topic} not acknowledged within {timeout_s:g}s")
+            client.loop(timeout=LOOP_STEP_S)
+    finally:
+        client.disconnect()
