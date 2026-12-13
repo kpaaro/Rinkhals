@@ -19,7 +19,8 @@ MODULE_NAME = "testsupport.moonraker.components.mmu_ace"
 # names before mmu_ace itself is executed.
 SIBLING_MODULES = ("mmu_ace_tool_map", "mmu_ace_spool_store", "mmu_ace_sku", "mmu_ace_spoolman_client", "mmu_ace_spool_matcher", "mmu_ace_dryer")
 COMMON_NAME = "testsupport.moonraker.common"
-SIBLING_MODULES += ("mmu_bypass",)
+# mmu_bypass imports file_watch and mmu_ace_printer_filament_sync, so they come first.
+SIBLING_MODULES += ("file_watch", "mmu_ace_printer_filament_sync", "mmu_bypass")
 
 
 class DummyTask:

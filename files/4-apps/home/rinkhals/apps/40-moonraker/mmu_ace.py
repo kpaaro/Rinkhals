@@ -41,6 +41,7 @@ from typing import (
 from ..common import WebRequest, APITransport, RequestType
 from .mmu_bypass import EXTRUDER_HINT, GATE_EDIT_HINT, NO_FILAMENT, FilamentInfo, MmuBypass, MmuBypassCommands, SpoolSource
 from .mmu_ace_spool_store import MmuAceSpoolStore
+from .mmu_ace_printer_filament_sync import MqttTarget
 from .mmu_ace_sku import SkuFormat, SkuIdSetting, parse_sku_id_formats
 from .mmu_ace_spool_matcher import MmuAceSpoolMatcher, SpoolAutoMatch
 from .mmu_ace_spoolman_client import (SpoolInfo, SpoolInfoTiming, SpoolmanClient,
@@ -247,6 +248,11 @@ GATE_EMPTY = 0
 GATE_AVAILABLE = 1 # Available to load from either buffer or spool
 GATE_AVAILABLE_FROM_BUFFER = 2
 
+# MmuAceGate.rfid: the hub's slot rfid field. A tagged slot's material and
+# colour come from the tag, and the hub refuses edits to them.
+RFID_UNTAGGED = 1
+RFID_TAGGED = 2
+
 class MmuAceGate:
     index: int
     status: int = GATE_EMPTY
@@ -258,7 +264,7 @@ class MmuAceGate:
     temperature_max: int = -1  # Maximum recommended temperature from RFID
     spool_id: int = -1
     speed_override: int = -1
-    rfid: int = 1 # 1 = no rfid 2 = rfid, if rfid = 2 not update possible
+    rfid: int = RFID_UNTAGGED  # RFID_TAGGED: no edits possible
     source: int = -1
     # Parsed SKU information
     sku: str = ""
@@ -642,7 +648,9 @@ class MmuAceController:
                  spool_forget_after: float = MmuAceSpoolStore.DEFAULT_FORGET_AFTER_S,
                  auto_match_mode: str = SpoolAutoMatch.OFF,
                  sku_spool_id=SkuIdSetting.OFF,
-                 vendor_prefixes: Optional[dict] = None):
+                 vendor_prefixes: Optional[dict] = None,
+                 external_spool_sync: bool = False,
+                 printer_filament_sync_back: bool = False):
         self.server = server
         self.eventloop = self.server.get_event_loop()
         self._last_status_update = 0.0
@@ -664,6 +672,11 @@ class MmuAceController:
         self._manual_spool_overrides: dict[int, int] = {}
         # ...and the same assignments on disk, so they survive a restart.
         self._spool_store = MmuAceSpoolStore(self.server, forget_after=spool_forget_after)
+        # [mmu_ace] printer_filament_sync_back: an assigned untagged slot edited
+        # on the printer screen means another roll went in, so its spool is
+        # dropped. Per gate, the slot as last seen with its assignment.
+        self._printer_filament_sync_back = printer_filament_sync_back
+        self._slot_seen: dict[int, tuple[str, tuple[int, ...]]] = {}
 
         # Off unless asked for; see MmuAceSpoolMatcher for how a gate is matched.
         # The SKU format, with the user's vendor codes; shared with the matcher so
@@ -749,6 +762,10 @@ class MmuAceController:
             push_status=lambda: self._handle_status_update(force=True),
             reset_status_cache=lambda: self._on_ace_disabled and self._on_ace_disabled(),
             retry_s=self.SPOOL_INFO_RETRY_S,
+            # The printer's own gkapi; a remote host has none we can reach.
+            ext_spool_target=(self._ext_spool_mqtt_target
+                              if external_spool_sync and host is None else None),
+            sync_back=printer_filament_sync_back,
         )
 
         # Start periodic cache cleanup task (runs every 60 seconds)
@@ -801,6 +818,16 @@ class MmuAceController:
         if self._on_ace_disabled is not None:
             self._on_ace_disabled()
 
+    def _ext_spool_mqtt_target(self) -> Optional[MqttTarget]:
+        """Where to publish the external spool setting: this printer on its
+        local broker, from kobra. None unless kobra runs prints over MQTT
+        (LAN mode), the only mode in which that broker reaches gkapi."""
+        kobra = self.server.lookup_component("kobra", None)
+        if kobra is None or not kobra.is_using_mqtt():
+            return None
+        return MqttTarget(model_id=str(kobra.KOBRA_MODEL_ID), device_id=str(kobra.KOBRA_DEVICE_ID),
+                          username=str(kobra.MQTT_USERNAME), password=str(kobra.MQTT_PASSWORD))
+
     def _spool_in_ace(self, spool_id: int) -> bool:
         """True when an ACE gate is assigned this spool, live or remembered.
 
@@ -823,8 +850,7 @@ class MmuAceController:
         """Clear Spoolman's active spool, if there is a Spoolman."""
         if not self.spoolman.configured:
             return
-        logging.info("[mmu_ace] Feed switched between the ACE and the external spool: "
-                     "Spoolman active spool cleared")
+        logging.info("[mmu_ace] Spoolman active spool cleared")
         result = self.spoolman.send_active_spool(None)
         if result is not None:
             async def wait_for_it():
@@ -1860,7 +1886,7 @@ class MmuAceController:
             else:
                 self.clear_manual_spool_id(gate_index)
 
-        if gate.rfid == 2:
+        if gate.rfid == RFID_TAGGED:
             logging.warning(f"update gate {gate_index} not allowed, RFID tag is locked")
             return
 
@@ -1884,6 +1910,12 @@ class MmuAceController:
             "type": material
         }
 
+        # Our own write, not an edit on the printer (sync back). Set before
+        # sending: the hub update carrying it may come before the reply.
+        seen_before = self._slot_seen.get(gate_index)
+        if seen_before is not None:
+            self._slot_seen[gate_index] = (material, tuple(color[:3]))
+        result = None
         try:
             result = await self.printer.send_request("filament_hub/set_filament_info", params)
             if result == "ok":
@@ -1892,6 +1924,8 @@ class MmuAceController:
                 logging.info(f"Gate {gate_index} updated locally (no RFID tag, cannot sync to hardware)")
         except Exception as e:
             logging.info(f"Gate {gate_index} updated locally (no RFID tag, cannot sync to hardware): {e}")
+        if result != "ok" and seen_before is not None:
+            self._slot_seen[gate_index] = seen_before
 
         # Wait briefly for any pending subscription updates to complete
         await asyncio.sleep(0.1)
@@ -1954,6 +1988,7 @@ class MmuAceController:
                 elif spool_id:
                     self._manual_spool_overrides[gate_index] = spool_id
                     logging.info(f"Gate {gate_index}: restored Spoolman ID {spool_id} (same spool as before)")
+                    self._note_slot(gate_index, gate)
                     if gate_index == self.ace.loaded_gate:
                         self._spawn(self._activate_spoolman_for_gate(gate_index))
             elif store.spool_swapped(gate_index, sku):
@@ -1967,8 +2002,46 @@ class MmuAceController:
                 # Offer the new roll now. Waiting for the next rebuild can mean
                 # waiting indefinitely: an idle printer sends no hub updates.
                 self._maybe_auto_match(gate_index, gate, sku)
+            elif self._slot_edited_on_printer(gate_index, gate):
+                self._manual_spool_overrides.pop(gate_index, None)
+                store.forget(gate_index)
+                self._deactivate_if_loaded(gate_index)
+                self._auto_match_seen.pop(gate_index, None)
+                self._maybe_auto_match(gate_index, gate, sku)
         except Exception as e:
             logging.warning(f"[mmu_ace] Spoolman assignment sync failed on gate {gate_index}: {e}")
+
+    def _note_slot(self, gate_index: int, gate) -> None:
+        """Record an assigned gate's slot as it is now, for sync back: an edit
+        on the printer may be the very next hub report (an idle printer sends
+        nothing in between)."""
+        if gate is None or not self._printer_filament_sync_back or gate.rfid == RFID_TAGGED:
+            self._slot_seen.pop(gate_index, None)
+            return
+        self._slot_seen[gate_index] = (gate.material, tuple(list(gate.color or [])[:3]))
+
+    def _slot_edited_on_printer(self, gate_index: int, gate) -> bool:
+        """True when an assigned untagged slot was changed on the printer
+        ([mmu_ace] printer_filament_sync_back): the screen wins, so the caller
+        drops the assignment.
+
+        Compared with the slot as it was when the assignment was made or
+        restored (_note_slot). A gate edit from Moonraker (update_gate) records
+        its own write.
+        """
+        if not self._printer_filament_sync_back or gate.rfid == RFID_TAGGED:
+            self._slot_seen.pop(gate_index, None)
+            return False
+        slot = (gate.material, tuple(list(gate.color or [])[:3]))
+        seen = self._slot_seen.get(gate_index)
+        if seen is None or slot == seen:
+            self._slot_seen[gate_index] = slot
+            return False
+        logging.warning(f"Gate {gate_index}: slot changed on the printer "
+                     f"({seen[0]} {list(seen[1])} -> {slot[0]} {list(slot[1])}), "
+                     "forgetting its Spoolman ID")
+        self._slot_seen.pop(gate_index, None)
+        return True
 
     def _release_unblocked_gates(self):
         """Let go of every gate parked behind another gate's claim that has ended.
@@ -2034,6 +2107,7 @@ class MmuAceController:
         self._recheck_at = None
         # Every task but the cache cleanup is started through _spawn, so is in
         # _background_tasks; the cleanup loop uses asyncio.create_task.
+        self.bypass.close()
         for task in list(self._background_tasks) + [self._cache_cleanup_task]:
             if task is not None and not task.done():
                 task.cancel()
@@ -2389,6 +2463,9 @@ class MmuAceController:
 
         self._manual_spool_overrides[gate_index] = spool_id
         self._spool_store.remember(gate_index, spool_id, sku)
+        # A new assignment: its slot as it is now is the one to compare against.
+        gate_lookup = self._get_gate_by_index(gate_index)
+        self._note_slot(gate_index, gate_lookup[1] if gate_lookup else None)
         logging.info(f"Gate {gate_index}: remembered Spoolman ID {spool_id}")
 
     def _forget_spool_assignment(self, gate_index: int):
@@ -2533,6 +2610,12 @@ class MmuAcePatcher:
         # Auto-assign an unmapped gate from Spoolman: off (default), unique - only
         # when exactly one spool matches, or latest - break a tie by last_used.
         # Off by default because a wrong match is silent: the next print debits that spool.
+        # Send the external spool's Spoolman pick on to the printer's own
+        # external spool setting. Off by default.
+        filament_sync = config.getboolean("external_spool_sync", False)
+        # And back: an edit on the printer screen (external spool, or an
+        # untagged ACE slot) means another roll went in, so its spool is dropped.
+        filament_sync_back = config.getboolean("printer_filament_sync_back", False)
         raw_auto_match = config.get("spool_auto_match", SpoolAutoMatch.OFF).strip().lower()
         auto_match_mode = SpoolAutoMatch.parse(raw_auto_match)
         if auto_match_mode != raw_auto_match:
@@ -2554,12 +2637,15 @@ class MmuAcePatcher:
         # One line saying what was actually loaded: the first thing to check when
         # tags are not being bound is whether the setting reached Moonraker at all.
         logging.info(f"[mmu_ace] sku_spool_id: {', '.join(sorted(sku_spool_id)) or 'off'}, "
-                     f"spool_auto_match: {auto_match_mode}")
+                     f"spool_auto_match: {auto_match_mode}, external_spool_sync: {filament_sync}, "
+                     f"printer_filament_sync_back: {filament_sync_back}")
 
         self.ace_controller = MmuAceController(self.server, host, spool_forget_after=spool_forget_after,
                                                auto_match_mode=auto_match_mode,
                                                sku_spool_id=sku_spool_id,
-                                               vendor_prefixes=vendor_prefixes)
+                                               vendor_prefixes=vendor_prefixes,
+                                               external_spool_sync=filament_sync,
+                                               printer_filament_sync_back=filament_sync_back)
         self.ace_controller._on_ace_disabled = self._reset_mmu_status_cache
         # The bypass follows Spoolman's active spool while the external spool is in use.
         self.server.register_event_handler(
