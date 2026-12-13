@@ -633,9 +633,9 @@ class SpoolLocations:
     """The Spoolman spool `location` mmu_ace writes for a spool it placed
     (spoolman_location). name is spoolman_location_name, the hostname unless set.
 
-    ace and slot count from 0, like Happy Hare's gates: ACE = filament hub id,
-    slot = position on that unit. Gate numbers run across all units, so gate 5
-    is ACE 1 slot 1.
+    ace and slot count from 1, as printed on the ACE: ACE = filament hub id + 1,
+    slot = position on that unit + 1. Happy Hare's gate numbers count from 0
+    across all units, so gate 5 is ACE 2 slot 2.
     """
     ACE_SLOT: ClassVar[Template] = Template("$location_name ACE $ace slot $slot")
     EXTERNAL: ClassVar[Template] = Template("$location_name external spool")
@@ -926,12 +926,12 @@ class MmuAceController:
         self._write_spool_location(spool_id, SpoolLocations.CLEARED)
 
     def _ace_slot_of(self, gate_index: int) -> Optional[Tuple[int, int]]:
-        """(ACE, slot) for a global gate index, both counted from 0; None when
+        """(ACE, slot) for a global gate index, both counted from 1; None when
         no unit has that gate."""
         first = 0
         for unit in self.ace.units:
             if gate_index < first + len(unit.gates):
-                return unit.id, gate_index - first
+                return unit.id + 1, gate_index - first + 1
             first += len(unit.gates)
         return None
 

@@ -4333,9 +4333,9 @@ class MmuAceSpoolmanLocationTests(MatcherTestBase):
             self.controller.set_manual_spool_id(5, 9)
 
         cases = [
-            ("auto-match", auto_match, "Arabella ACE 0 slot 0"),
-            ("by hand", by_hand, "Arabella ACE 0 slot 1"),
-            ("second ACE", on_the_second_ace, "Arabella ACE 1 slot 1"),
+            ("auto-match", auto_match, "Arabella ACE 1 slot 1"),
+            ("by hand", by_hand, "Arabella ACE 1 slot 2"),
+            ("second ACE", on_the_second_ace, "Arabella ACE 2 slot 2"),
         ]
         for label, assign, location in cases:
             with self.subTest(label):
@@ -4397,7 +4397,7 @@ class MmuAceSpoolmanLocationTests(MatcherTestBase):
         self.controller.set_manual_spool_id(1, 24)
         await self.loop.drain()
 
-        self.assertEqual(self._written(), [(24, "Arabella ACE 0 slot 1")])
+        self.assertEqual(self._written(), [(24, "Arabella ACE 1 slot 2")])
 
     async def test_an_assignment_restored_after_a_restart_is_not_written(self):
         self.server.database.namespaces[MmuAceSpoolPersistenceTests.NAMESPACE] = {
