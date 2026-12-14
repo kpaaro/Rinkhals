@@ -1,212 +1,33 @@
-"""Rinkhals UI: the Anycubic latest firmware check (check_updates.py).
-
-paho-mqtt isn't installed off the printer, so it's replaced with a fake
-client. The fake broker either answers the version report or stays silent,
-which is what a broker that accepts the connection but never replies does.
-"""
-import importlib.util
+"""Rinkhals UI: the Anycubic latest firmware check (check_updates.py), its
+route to Anycubic and its (result, error) answer."""
 import json
-import sys
-import shutil
-import tempfile
-import threading
 import unittest
-import urllib.parse
 from pathlib import Path
-from unittest import mock
 
-MODULE_PATH = Path(__file__).resolve().parents[1] / 'files/3-rinkhals/opt/rinkhals/ui/check_updates.py'
+from anycubic_cloud_fakes import FakeMqttClient, OtaCheckTestCase, REPO, load_module
 
-WAIT = 5  # Upper bound for anything a test waits on, so a regression fails instead of hanging
-
-
-class FakeReasonCode:
-    def __init__(self, failure):
-        self.is_failure = failure
-
-    def __str__(self):
-        return 'Not authorized' if self.is_failure else 'Success'
+check_updates = load_module('testsupport.check_updates', REPO / 'files/3-rinkhals/opt/rinkhals/ui/check_updates.py')
 
 
-class FakeMqttClient:
-    """Fake paho client. With a `reply`, the broker answers once the loop runs.
-    `raw_reply` sends those bytes as is; `refuse` rejects the login; `drop`
-    closes the connection before answering, like a broker that kicks the
-    session because another client took the same id."""
-
-    reply = None
-    raw_reply = None
-    refuse = False
-    hang_on_stop = False
-    drop = False
-    instances = []
-
-    def __init__(self, *args, client_id=None, **kwargs):
-        self.client_id = client_id
-        self.on_connect = None
-        self.on_connect_fail = None
-        self.on_disconnect = None
-        self.on_message = None
-        self.loop_running = False
-        self.disconnected = False
-        self.tls = False
-        self.subscribed = []
-        self.published = []
-        self.stop_forever = threading.Event()
-        self.dns_answered = threading.Event()
-        FakeMqttClient.instances.append(self)
-
-    def tls_set_context(self, context):
-        self.tls = True
-
-    def tls_insecure_set(self, value):
-        pass
-
-    def username_pw_set(self, username, password):
-        self.credentials = (username, password)
-
-    def connect_async(self, host, port):
-        self.connected_async = True
-        self.address = (host, port)
-
-    def subscribe(self, topic):
-        self.subscribed.append(topic)
-
-    def publish(self, topic, payload):
-        self.published.append((topic, json.loads(payload)))
-
-    def disconnect(self):
-        self.disconnected = True
-        self.stop_forever.set()
-
-    def _run_broker(self):
-        self.on_connect(self, None, None, FakeReasonCode(self.refuse), None)
-        if self.refuse:
-            return
-        if self.drop:
-            self.on_disconnect(self, None, None, FakeReasonCode(True), None)
-            return
-        payload = self.raw_reply
-        if payload is None and self.reply is not None:
-            payload = json.dumps(self.reply).encode('utf-8')
-        if payload is not None:
-            self.on_message(self, None, mock.Mock(payload=payload))
-
-    def loop_start(self):
-        self.loop_running = True
-        threading.Thread(target=self._run_broker, daemon=True).start()
-
-    def loop_stop(self):
-        # paho joins its loop thread with no timeout: a loop stuck in a DNS
-        # lookup holds loop_stop() until the lookup gives up, and
-        # disconnect() doesn't end the lookup
-        if self.hang_on_stop:
-            self.dns_answered.wait(WAIT)
-        self.loop_running = False
-
-
-paho = mock.MagicMock(name='paho')
-paho.mqtt.client.Client = FakeMqttClient
-
-
-def _load_check_updates():
-    stubs = {'paho': paho, 'paho.mqtt': paho.mqtt, 'paho.mqtt.client': paho.mqtt.client}
-    with mock.patch.dict(sys.modules, stubs):
-        spec = importlib.util.spec_from_file_location('testsupport.check_updates', MODULE_PATH)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    return module
-
-
-check_updates = _load_check_updates()
-
-
-class LatestUpdateTests(unittest.TestCase):
+class LatestUpdateTests(OtaCheckTestCase):
     def setUp(self):
-        FakeMqttClient.reply = None
-        FakeMqttClient.raw_reply = None
-        FakeMqttClient.refuse = False
-        FakeMqttClient.hang_on_stop = False
-        FakeMqttClient.drop = False
-        FakeMqttClient.instances = []
+        super().setUp()
+        self.fake_printer(check_updates.anycubic_cloud)
+        self.program = check_updates.CheckUpdateProgram()
 
-        # No config files off the printer: skip __init__ and give it what it reads
-        self.program = object.__new__(check_updates.CheckUpdateProgram)
-        self.program.cloud_config = {'deviceUnionId': 'device-1', 'mqttBroker': 'tcp://broker.invalid:1883'}
-        self.program.api_config = {'cloud': {'modelId': '20025'}}
-        self.bridge_running = False
+    def get_latest_update(self, *args):
+        return self.run_check(lambda: self.program.get_latest_update(*args))
 
-        for patcher in (
-            mock.patch.object(self.program, 'get_firmware_version', lambda: '2.5.3.5', create=True),
-            mock.patch.object(self.program, 'get_cloud_mqtt_credentials', lambda: ('user', 'password'), create=True),
-            mock.patch.object(self.program, 'is_bridge_running', lambda: self.bridge_running, create=True),
-            mock.patch.object(self.program, 'get_lan_device_id', lambda: 'lan-1', create=True),
-            mock.patch.object(check_updates, 'read_broker_login', lambda: ('lan-user', 'lan-password')),
-            mock.patch.object(self.program, 'get_ssl_context', lambda: object(), create=True),
-            mock.patch.object(check_updates, 'MQTT_TIMEOUT_SECONDS', 0.3, create=True),
-            mock.patch.object(check_updates, 'MQTT_STOP_GRACE_SECONDS', 0.1, create=True),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+    def test_returns_the_brokers_answer_or_error(self):
+        with self.subTest('answer'):
+            FakeMqttClient.reply = {'data': {'firmware_version': '2.5.4.0'}}
+            result, error = self.get_latest_update()
+            self.assertIsNone(error)
+            self.assertEqual(json.loads(result), {'firmware_version': '2.5.4.0'})
 
-    def get_latest_update(self):
-        """Run the check on a thread, so a hang fails the test instead of the suite."""
-        outcome = {}
-        thread = threading.Thread(target=lambda: outcome.update(result=self.program.get_latest_update()), daemon=True)
-        thread.start()
-        thread.join(2)
-        for client in FakeMqttClient.instances:
-            self.addCleanup(client.stop_forever.set)
-            self.addCleanup(client.dns_answered.set)
-        self.assertFalse(thread.is_alive(), 'check still waiting on the broker')
-        return outcome['result']
-
-    def test_returns_the_brokers_answer(self):
-        FakeMqttClient.reply = {'data': {'firmware_version': '2.5.4.0'}}
-
-        result, error = self.get_latest_update()
-
-        self.assertIsNone(error)
-        self.assertEqual(json.loads(result), {'firmware_version': '2.5.4.0'})
-
-    def test_silent_broker_times_out_and_closes_the_client(self):
-        result, error = self.get_latest_update()
-
-        self.assertIsNone(result)
-        self.assertEqual(error, 'Timed out waiting for Anycubic OTA response')
-        client = FakeMqttClient.instances[-1]
-        self.assertFalse(client.loop_running)
-        self.assertTrue(client.disconnected)
-
-    def test_refused_login_reports_the_refusal(self):
-        FakeMqttClient.refuse = True
-
-        result, error = self.get_latest_update()
-
-        self.assertIsNone(result)
-        self.assertEqual(error, 'Anycubic MQTT server refused the connection: Not authorized')
-
-    def test_invalid_answer_reports_an_error(self):
-        FakeMqttClient.raw_reply = b'not json'
-
-        result, error = self.get_latest_update()
-
-        self.assertIsNone(result)
-        self.assertTrue(error.startswith('Invalid Anycubic OTA response'), error)
-
-    def test_loop_that_wont_stop_still_ends_the_check(self):
-        FakeMqttClient.hang_on_stop = True
-
-        result, error = self.get_latest_update()
-
-        self.assertIsNone(result)
-        self.assertEqual(error, 'Timed out waiting for Anycubic OTA response')
-
-    def test_connects_on_the_loop_thread(self):
-        # A blocking connect() would hang before the timeout starts
-        self.get_latest_update()
-
-        self.assertTrue(FakeMqttClient.instances[-1].connected_async)
+        with self.subTest('no answer'):
+            FakeMqttClient.reset()
+            self.assertEqual(self.get_latest_update(), (None, 'Timed out waiting for Anycubic OTA response'))
 
     def test_without_the_bridge_asks_anycubic_directly(self):
         FakeMqttClient.reply = {'data': {'firmware_version': '2.5.4.0'}}
@@ -216,8 +37,10 @@ class LatestUpdateTests(unittest.TestCase):
         self.assertIsNone(error)
         client = FakeMqttClient.instances[-1]
         self.assertEqual(client.address, ('broker.invalid', 1883))
+        self.assertFalse(client.tls)
         self.assertEqual(client.client_id, 'device-1')
-        self.assertEqual(client.credentials, ('user', 'password'))
+        # The device key encrypted by openssl, and md5(device id + it + device id)
+        self.assertEqual(client.credentials, ('dev|fdm|20025|5c0b1e7faf21b5f15bd7052bd7d92306', 'AQI='))
         self.assertEqual(client.subscribed, ['anycubic/anycubicCloud/v1/+/printer/20025/device-1/ota'])
         self.assertEqual(client.published[0][0], 'anycubic/anycubicCloud/v1/printer/public/20025/device-1/ota/report')
 
@@ -248,66 +71,11 @@ class LatestUpdateTests(unittest.TestCase):
         self.bridge_running = True
         FakeMqttClient.reply = {'data': {}}
 
-        outcome = {}
-        thread = threading.Thread(target=lambda: outcome.update(result=self.program.get_latest_update('K3')), daemon=True)
-        thread.start()
-        thread.join(2)
-        self.assertFalse(thread.is_alive())
+        self.assertEqual(self.get_latest_update('K3'), ('', None))
 
-        self.assertEqual(FakeMqttClient.instances[-1].address, ('broker.invalid', 1883))
-
-    def test_dropped_connection_ends_the_check(self):
-        # paho would reconnect on its own, kicking the session holder again
-        FakeMqttClient.drop = True
-
-        result, error = self.get_latest_update()
-
-        self.assertIsNone(result)
-        self.assertEqual(error, 'Anycubic MQTT server closed the connection: Not authorized')
         client = FakeMqttClient.instances[-1]
-        self.assertFalse(client.loop_running)
-
-
-class BridgeDetectionTests(unittest.TestCase):
-    # (mode file content or None for no file, processes as argv lists, expected)
-    CASES = {
-        'lan mode with the bridge': ('lan\n', [['sh', 'supervisor.sh'], ['python3', './cloud2lan-bridge.py']], True),
-        'lan mode without the bridge': ('lan', [['python3', './mode_watchdog.py']], False),
-        # The bridge's watchdog stops it in cloud mode, and the local broker goes away
-        'cloud mode': ('cloud', [['python3', './cloud2lan-bridge.py']], False),
-        'no mode file': (None, [['python3', './cloud2lan-bridge.py']], False),
-    }
-
-    def make_printer(self, mode, processes):
-        tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, tmp)
-        if mode is not None:
-            (tmp / 'remote_ctrl_mode').write_text(mode)
-        proc = tmp / 'proc'
-        proc.mkdir()
-        for pid, argv in enumerate(processes, start=10):
-            (proc / str(pid)).mkdir()
-            (proc / str(pid) / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
-        return tmp
-
-    def is_bridge_running(self, tmp):
-        program = object.__new__(check_updates.CheckUpdateProgram)
-        with mock.patch.object(check_updates, 'REMOTE_CTRL_MODE_PATH', str(tmp / 'remote_ctrl_mode')), \
-                mock.patch.object(check_updates, 'PROC_PATH', str(tmp / 'proc')):
-            return program.is_bridge_running()
-
-    def test_is_bridge_running(self):
-        for name, (mode, processes, expected) in self.CASES.items():
-            with self.subTest(name):
-                self.assertEqual(self.is_bridge_running(self.make_printer(mode, processes)), expected)
-
-        with self.subTest('unreadable process is skipped'):
-            tmp = self.make_printer('lan', [])
-            (tmp / 'proc' / '56').mkdir()
-            (tmp / 'proc' / 'self').mkdir()
-            (tmp / 'proc' / '57').mkdir()
-            (tmp / 'proc' / '57' / 'cmdline').write_bytes(b'python3\0./cloud2lan-bridge.py\0')
-            self.assertTrue(self.is_bridge_running(tmp))
+        self.assertEqual(client.address, ('broker.invalid', 1883))
+        self.assertEqual(client.published[0][1]['data']['model_id'], '20024')
 
 
 if __name__ == '__main__':
