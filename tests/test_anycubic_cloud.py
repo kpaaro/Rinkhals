@@ -1,6 +1,5 @@
 """The Anycubic OTA check shared by the UI and the firmware collector
 (lib/anycubic_cloud.py): the MQTT exchange and the bridge detection."""
-import json
 import shutil
 import tempfile
 import unittest
@@ -68,7 +67,7 @@ class QueryOtaTests(OtaCheckTestCase):
         self.assertTrue(FakeMqttClient.instances[-1].connected_async)
 
 
-class BridgeDetectionTests(OtaCheckTestCase):
+class BridgeDetectionTests(unittest.TestCase):
     # (mode file content or None for no file, processes as argv lists, expected)
     CASES = {
         'lan mode with the bridge': ('lan\n', [['sh', 'supervisor.sh'], ['python3', './cloud2lan-bridge.py']], True),

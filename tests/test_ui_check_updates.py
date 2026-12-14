@@ -2,7 +2,6 @@
 route to Anycubic and its (result, error) answer."""
 import json
 import unittest
-from pathlib import Path
 
 from anycubic_cloud_fakes import FakeMqttClient, OtaCheckTestCase, REPO, load_module
 

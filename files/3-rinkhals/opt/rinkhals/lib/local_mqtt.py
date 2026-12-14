@@ -5,15 +5,15 @@ take the device account in /userdata/app/gk/config/device_account.json as
 login. It allows one session per client id, so a client of our own uses an id
 of its own (own_client_id) and never kicks another client off.
 
-Shared by the Rinkhals UI's firmware check, which imports it from
-/opt/rinkhals/lib, and by Moonraker's kobra component: the 40-moonraker app
-copies this file into Moonraker's components at start. paho is imported
-inside the functions that need it, so code that the tests load without paho
-can import this module.
+Shared by anycubic_cloud (the Anycubic OTA check of the Rinkhals UI and the
+60-firmware-collector app), which imports it from /opt/rinkhals/lib, and by
+Moonraker's kobra component: the 40-moonraker app copies this file into
+Moonraker's components at start. paho is imported inside the functions that
+need it, so code that the tests load without paho can import this module.
 
-The UI uses only the constants, read_broker_login and own_client_id: its
-paho is 2.x. The publish helpers are for Moonraker's paho 1.x (no
-callback_api_version, 1.x callback signatures). They block: run them off
+anycubic_cloud drives its own paho 2.x client and uses only the dataclasses,
+local_broker, read_broker_login and own_client_id. The publish helpers are
+for Moonraker's paho 1.x (no callback_api_version, 1.x callback signatures). They block: run them off
 Moonraker's event loop when that matters. They drive the paho loop
 themselves (no loop_start()), so paho never reconnects on its own.
 """
@@ -47,7 +47,7 @@ class Broker:
 @dataclass(frozen=True)
 class MqttTarget:
     """A printer on a broker: the model and device ids in its topics."""
-    model_id: str
+    model_id: Optional[str]  # None: the UI check on a printer without api.cfg
     device_id: str
     broker: Broker
 
