@@ -48,6 +48,8 @@ cp -r $FILES_DIR/3-rinkhals/opt/rinkhals/ui/lvgl "$WORK"/
 cp -r $FILES_DIR/3-rinkhals/opt/rinkhals/tools "$WORK"/
 cp $FILES_DIR/start.sh.patch "$WORK"/start.sh.patch
 cp $FILES_DIR/3-rinkhals/opt/rinkhals/ui/*.* "$WORK"/
+# check_updates.py imports it; on the printer it comes from /opt/rinkhals/lib
+cp $FILES_DIR/3-rinkhals/opt/rinkhals/lib/local_mqtt.py "$WORK"/local_mqtt.py
 cp $BUILD_ROOT/update.sh "$WORK"/update.sh
 
 # Clean Python

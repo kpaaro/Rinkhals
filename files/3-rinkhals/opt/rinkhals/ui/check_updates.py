@@ -16,6 +16,9 @@ import base64
 from dataclasses import dataclass
 from enum import StrEnum
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'lib'))
+from local_mqtt import LOCAL_MQTT_HOST, LOCAL_MQTT_TLS_PORT, own_client_id, read_broker_login
+
 
 # How long to wait for Anycubic's answer to the version report. A broker that
 # accepts the connection but never replies would otherwise hang the check
@@ -31,9 +34,6 @@ REMOTE_CTRL_MODE_PATH = '/useremain/dev/remote_ctrl_mode'
 PROC_PATH = '/proc'
 BRIDGE_SCRIPT = 'cloud2lan-bridge.py'
 LAN_DEVICE_ID_PATH = '/useremain/dev/device_id'
-LAN_ACCOUNT_PATH = '/userdata/app/gk/config/device_account.json'
-LOCAL_BROKER_HOST = '127.0.0.1'
-LOCAL_BROKER_PORT = 9883
 
 
 def md5(input: str) -> str:
@@ -177,17 +177,13 @@ class CheckUpdateProgram:
     def get_lan_device_id(self) -> str:
         with open(LAN_DEVICE_ID_PATH, 'r') as f:
             return f.read().strip()
-    def get_lan_mqtt_credentials(self) -> tuple[str, str]:
-        with open(LAN_ACCOUNT_PATH, 'r') as f:
-            account = json.loads(f.read())
-        return (account['username'], account['password'])
 
     def get_broker_target(self, route: OtaRoute) -> BrokerTarget:
         if route == OtaRoute.LOCAL_BROKER:
             lan_device_id = self.get_lan_device_id()
-            username, password = self.get_lan_mqtt_credentials()
-            return BrokerTarget(route, 'Local MQTT broker', LOCAL_BROKER_HOST, LOCAL_BROKER_PORT, True,
-                                username, password, f'{lan_device_id}-rinkhals-ota', lan_device_id)
+            username, password = read_broker_login()
+            return BrokerTarget(route, 'Local MQTT broker', LOCAL_MQTT_HOST, LOCAL_MQTT_TLS_PORT, True,
+                                username, password, own_client_id(lan_device_id, 'ota'), lan_device_id)
 
         endpoint = urllib.parse.urlparse(self.cloud_config['mqttBroker'])
         username, password = self.get_cloud_mqtt_credentials()

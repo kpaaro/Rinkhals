@@ -1,11 +1,13 @@
 """The printer's local MQTT broker, where gkapi takes LAN-mode commands.
 
-The broker listens on 127.0.0.1:2883. Its login is the device account in
-/userdata/app/gk/config/device_account.json.
+The broker listens on 127.0.0.1, plain on 2883 and over TLS on 9883. Both
+take the device account in /userdata/app/gk/config/device_account.json as
+login. It allows one session per client id, so a client of our own uses an id
+of its own (own_client_id) and never kicks another client off.
 
-Shared by the Rinkhals UI, which imports it from /opt/rinkhals/lib, and by
-Moonraker's kobra component: the 40-moonraker app copies this file into
-Moonraker's components at start. paho is imported inside the functions that
+Shared by the Rinkhals UI's firmware check, which imports it from
+/opt/rinkhals/lib, and by Moonraker's kobra component: the 40-moonraker app
+copies this file into Moonraker's components at start. paho is imported inside the functions that
 need it, so code that the tests load without paho can import this module.
 
 The publish helpers block: run them off Moonraker's event loop when that
@@ -22,6 +24,7 @@ from typing import Any, Optional
 
 LOCAL_MQTT_HOST = "127.0.0.1"
 LOCAL_MQTT_PORT = 2883
+LOCAL_MQTT_TLS_PORT = 9883
 DEVICE_ACCOUNT_PATH = "/userdata/app/gk/config/device_account.json"
 LOOP_STEP_S = 0.25
 
@@ -49,6 +52,12 @@ def read_broker_login() -> tuple[str, str]:
     with open(DEVICE_ACCOUNT_PATH, "r") as f:
         data = json.load(f)
     return data["username"], data["password"]
+
+
+def own_client_id(device_id: str, purpose: str) -> str:
+    """A client id for a Rinkhals client that is not taken by gkapi or the
+    cloud2lan-bridge, for example "<device id>-rinkhals-ota"."""
+    return f"{device_id}-rinkhals-{purpose}"
 
 
 def connect_local_broker(client: Any, target: MqttTarget) -> None:

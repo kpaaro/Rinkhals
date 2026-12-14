@@ -7,6 +7,7 @@ which is what a broker that accepts the connection but never replies does.
 import importlib.util
 import json
 import sys
+import shutil
 import tempfile
 import threading
 import unittest
@@ -140,7 +141,7 @@ class LatestUpdateTests(unittest.TestCase):
             mock.patch.object(self.program, 'get_cloud_mqtt_credentials', lambda: ('user', 'password'), create=True),
             mock.patch.object(self.program, 'is_bridge_running', lambda: self.bridge_running, create=True),
             mock.patch.object(self.program, 'get_lan_device_id', lambda: 'lan-1', create=True),
-            mock.patch.object(self.program, 'get_lan_mqtt_credentials', lambda: ('lan-user', 'lan-password'), create=True),
+            mock.patch.object(check_updates, 'read_broker_login', lambda: ('lan-user', 'lan-password')),
             mock.patch.object(self.program, 'get_ssl_context', lambda: object(), create=True),
             mock.patch.object(check_updates, 'MQTT_TIMEOUT_SECONDS', 0.3, create=True),
             mock.patch.object(check_updates, 'MQTT_STOP_GRACE_SECONDS', 0.1, create=True),
@@ -268,55 +269,46 @@ class LatestUpdateTests(unittest.TestCase):
 
 
 class BridgeDetectionTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
-        self.mode_file = self.tmp / 'remote_ctrl_mode'
-        self.proc = self.tmp / 'proc'
-        self.proc.mkdir()
-        for patcher in (
-            mock.patch.object(check_updates, 'REMOTE_CTRL_MODE_PATH', str(self.mode_file)),
-            mock.patch.object(check_updates, 'PROC_PATH', str(self.proc)),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        self.program = object.__new__(check_updates.CheckUpdateProgram)
-
-    def add_process(self, pid, *argv):
-        (self.proc / str(pid)).mkdir()
-        (self.proc / str(pid) / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
-
-    def test_lan_mode_with_the_bridge_process(self):
-        self.mode_file.write_text('lan\n')
-        self.add_process(12, 'sh', 'supervisor.sh')
-        self.add_process(34, 'python3', './cloud2lan-bridge.py')
-
-        self.assertTrue(self.program.is_bridge_running())
-
-    def test_lan_mode_without_the_bridge(self):
-        self.mode_file.write_text('lan')
-        self.add_process(12, 'python3', './mode_watchdog.py')
-
-        self.assertFalse(self.program.is_bridge_running())
-
-    def test_cloud_mode(self):
+    # (mode file content or None for no file, processes as argv lists, expected)
+    CASES = {
+        'lan mode with the bridge': ('lan\n', [['sh', 'supervisor.sh'], ['python3', './cloud2lan-bridge.py']], True),
+        'lan mode without the bridge': ('lan', [['python3', './mode_watchdog.py']], False),
         # The bridge's watchdog stops it in cloud mode, and the local broker goes away
-        self.mode_file.write_text('cloud')
-        self.add_process(34, 'python3', './cloud2lan-bridge.py')
+        'cloud mode': ('cloud', [['python3', './cloud2lan-bridge.py']], False),
+        'no mode file': (None, [['python3', './cloud2lan-bridge.py']], False),
+    }
 
-        self.assertFalse(self.program.is_bridge_running())
+    def make_printer(self, mode, processes):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        if mode is not None:
+            (tmp / 'remote_ctrl_mode').write_text(mode)
+        proc = tmp / 'proc'
+        proc.mkdir()
+        for pid, argv in enumerate(processes, start=10):
+            (proc / str(pid)).mkdir()
+            (proc / str(pid) / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
+        return tmp
 
-    def test_no_mode_file(self):
-        self.add_process(34, 'python3', './cloud2lan-bridge.py')
+    def is_bridge_running(self, tmp):
+        program = object.__new__(check_updates.CheckUpdateProgram)
+        with mock.patch.object(check_updates, 'REMOTE_CTRL_MODE_PATH', str(tmp / 'remote_ctrl_mode')), \
+                mock.patch.object(check_updates, 'PROC_PATH', str(tmp / 'proc')):
+            return program.is_bridge_running()
 
-        self.assertFalse(self.program.is_bridge_running())
+    def test_is_bridge_running(self):
+        for name, (mode, processes, expected) in self.CASES.items():
+            with self.subTest(name):
+                self.assertEqual(self.is_bridge_running(self.make_printer(mode, processes)), expected)
 
-    def test_unreadable_process_is_skipped(self):
-        self.mode_file.write_text('lan')
-        (self.proc / '56').mkdir()
-        (self.proc / 'self').mkdir()
-        self.add_process(34, 'python3', './cloud2lan-bridge.py')
+        with self.subTest('unreadable process is skipped'):
+            tmp = self.make_printer('lan', [])
+            (tmp / 'proc' / '56').mkdir()
+            (tmp / 'proc' / 'self').mkdir()
+            (tmp / 'proc' / '57').mkdir()
+            (tmp / 'proc' / '57' / 'cmdline').write_bytes(b'python3\0./cloud2lan-bridge.py\0')
+            self.assertTrue(self.is_bridge_running(tmp))
 
-        self.assertTrue(self.program.is_bridge_running())
 
 if __name__ == '__main__':
     unittest.main()
