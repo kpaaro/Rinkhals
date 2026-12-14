@@ -13,11 +13,10 @@ import ssl
 import uuid
 import traceback
 import base64
-from dataclasses import dataclass
 from enum import StrEnum
 
 sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'lib'))
-from local_mqtt import LOCAL_MQTT_HOST, LOCAL_MQTT_TLS_PORT, own_client_id, read_broker_login
+from local_mqtt import Broker, MqttTarget, local_broker, own_client_id, read_broker_login
 
 
 # How long to wait for Anycubic's answer to the version report. A broker that
@@ -51,19 +50,6 @@ LD_LIBRARY_PATH = ':'.join(LD_LIBRARY_PATH)
 class OtaRoute(StrEnum):
     CLOUD = 'cloud'
     LOCAL_BROKER = 'local_broker'
-
-
-@dataclass(frozen=True)
-class BrokerTarget:
-    route: OtaRoute
-    server_name: str
-    host: str
-    port: int
-    tls: bool
-    username: str
-    password: str
-    client_id: str
-    topic_device_id: str
 
 
 class CheckUpdateProgram:
@@ -178,17 +164,18 @@ class CheckUpdateProgram:
         with open(LAN_DEVICE_ID_PATH, 'r') as f:
             return f.read().strip()
 
-    def get_broker_target(self, route: OtaRoute) -> BrokerTarget:
+    def get_broker_target(self, route: OtaRoute) -> MqttTarget:
         if route == OtaRoute.LOCAL_BROKER:
             lan_device_id = self.get_lan_device_id()
             username, password = read_broker_login()
-            return BrokerTarget(route, 'Local MQTT broker', LOCAL_MQTT_HOST, LOCAL_MQTT_TLS_PORT, True,
-                                username, password, own_client_id(lan_device_id, 'ota'), lan_device_id)
+            broker = local_broker(username, password, tls=True, client_id=own_client_id(lan_device_id, 'ota'))
+            return MqttTarget(self.model_id, lan_device_id, broker)
 
         endpoint = urllib.parse.urlparse(self.cloud_config['mqttBroker'])
         username, password = self.get_cloud_mqtt_credentials()
-        return BrokerTarget(route, 'Anycubic MQTT server', endpoint.hostname, endpoint.port or 1883, endpoint.scheme == 'ssl',
-                            username, password, self.cloud_device_id, self.cloud_device_id)
+        broker = Broker('Anycubic MQTT server', endpoint.hostname, endpoint.port or 1883, endpoint.scheme == 'ssl',
+                        username, password, self.cloud_device_id)
+        return MqttTarget(self.model_id, self.cloud_device_id, broker)
 
     def get_latest_update(self, model_code=None, current_version=None):
         self.firmware_version = self.get_firmware_version()
@@ -248,11 +235,11 @@ class CheckUpdateProgram:
 
         def mqtt_on_connect(client, userdata, connect_flags, reason_code, properties):
             if reason_code.is_failure:
-                self.mqtt_error = f'{target.server_name} refused the connection: {reason_code}'
+                self.mqtt_error = f'{target.broker.name} refused the connection: {reason_code}'
                 self.cloud_client.disconnect()
                 return
 
-            self.cloud_client.subscribe(f'anycubic/anycubicCloud/v1/+/printer/{self.model_id}/{target.topic_device_id}/ota')
+            self.cloud_client.subscribe(f'anycubic/anycubicCloud/v1/+/printer/{target.model_id}/{target.device_id}/ota')
             
             payload = {
                 'type': 'ota',
@@ -270,15 +257,15 @@ class CheckUpdateProgram:
                     'model_id': self.model_id
                 }
             }
-            self.cloud_client.publish(f'anycubic/anycubicCloud/v1/printer/public/{self.model_id}/{target.topic_device_id}/ota/report', json.dumps(payload))
+            self.cloud_client.publish(f'anycubic/anycubicCloud/v1/printer/public/{target.model_id}/{target.device_id}/ota/report', json.dumps(payload))
         def mqtt_on_connect_fail(client, userdata):
-            self.mqtt_error = f'Failed to connect to {target.server_name}'
+            self.mqtt_error = f'Failed to connect to {target.broker.name}'
             self.cloud_client.disconnect()
         def mqtt_on_disconnect(client, userdata, disconnect_flags, reason_code, properties):
             # paho would reconnect on its own and take the session back from
             # whoever kicked us, so a drop before the answer ends the check
             if not closing and self.mqtt_result is None and self.mqtt_error is None:
-                self.mqtt_error = f'{target.server_name} closed the connection: {reason_code}'
+                self.mqtt_error = f'{target.broker.name} closed the connection: {reason_code}'
         def mqtt_on_message(client, userdata, msg):
             # An exception here would kill paho's loop thread and turn into a
             # timeout, so report it instead
@@ -291,9 +278,9 @@ class CheckUpdateProgram:
                 self.mqtt_error = f'Invalid Anycubic OTA response: {e}'
             self.cloud_client.disconnect()
 
-        self.cloud_client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5, client_id=target.client_id)
+        self.cloud_client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5, client_id=target.broker.client_id)
 
-        if target.tls:
+        if target.broker.tls:
             self.cloud_client.tls_set_context(self.get_ssl_context())
             self.cloud_client.tls_insecure_set(True)
 
@@ -302,10 +289,10 @@ class CheckUpdateProgram:
         self.cloud_client.on_disconnect = mqtt_on_disconnect
         self.cloud_client.on_message = mqtt_on_message
 
-        self.cloud_client.username_pw_set(target.username, target.password)
+        self.cloud_client.username_pw_set(target.broker.username, target.broker.password)
         # Connect on the loop thread, so a DNS lookup or handshake that hangs
         # is covered by the timeout too
-        self.cloud_client.connect_async(target.host, target.port)
+        self.cloud_client.connect_async(target.broker.host, target.broker.port)
 
         deadline = time.monotonic() + MQTT_TIMEOUT_SECONDS
         self.cloud_client.loop_start()

@@ -984,9 +984,10 @@ class KobraLocalMqttTests(unittest.TestCase):
         return kobra
 
     def test_mqtt_target(self):
-        MqttTarget = sys.modules["testsupport.moonraker.components.local_mqtt"].MqttTarget
+        local_mqtt = sys.modules["testsupport.moonraker.components.local_mqtt"]
+        MqttTarget = local_mqtt.MqttTarget
         cases = {
-            "lan": (self._kobra(), MqttTarget("20025", "dev1", "user", "pass")),
+            "lan": (self._kobra(), MqttTarget("20025", "dev1", local_mqtt.local_broker("user", "pass"))),
             "cloud": (self._kobra(remote_mode="cloud"), None),
             "no login": (self._kobra(username=None), None),
         }

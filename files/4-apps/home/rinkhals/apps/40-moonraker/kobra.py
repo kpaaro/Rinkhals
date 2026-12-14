@@ -14,7 +14,7 @@ import paho.mqtt.client as paho
 
 from ..utils import Sentinel
 from .power import PowerDevice
-from .local_mqtt import DEVICE_ACCOUNT_PATH, MqttTarget, connect_local_broker, publish_no_ack, read_broker_login
+from .local_mqtt import DEVICE_ACCOUNT_PATH, MqttTarget, connect_plain, local_broker, publish_no_ack, read_broker_login
 from ..common import WebRequest
 
 from typing import (
@@ -403,7 +403,7 @@ class Kobra:
         if not self.is_using_mqtt():
             return None
         return MqttTarget(model_id=str(self.KOBRA_MODEL_ID), device_id=str(self.KOBRA_DEVICE_ID),
-                          username=str(self.MQTT_USERNAME), password=str(self.MQTT_PASSWORD))
+                          broker=local_broker(str(self.MQTT_USERNAME), str(self.MQTT_PASSWORD)))
 
     def mqtt_print_file(self, file: str, target: MqttTarget) -> None:
         logging.info(f'Trying to print {file} using MQTT...')
@@ -497,7 +497,7 @@ class Kobra:
             client.on_connect = mqtt_on_connect
             client.on_message = mqtt_on_message
 
-            connect_local_broker(client, target)
+            connect_plain(client, target.broker)
 
             timeout = time.time() + 30
             while not self.mqtt_print_report:

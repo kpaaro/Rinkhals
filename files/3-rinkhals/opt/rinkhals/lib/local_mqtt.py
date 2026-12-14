@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 
 LOCAL_MQTT_HOST = "127.0.0.1"
 LOCAL_MQTT_PORT = 2883
@@ -33,13 +33,23 @@ LOOP_STEP_S = 0.25
 
 
 @dataclass(frozen=True)
-class MqttTarget:
-    """This printer on its local broker: kobra's model and device ids and the
-    broker login."""
-    model_id: str
-    device_id: str
+class Broker:
+    """An MQTT broker and the login a client uses on it."""
+    name: str
+    host: str
+    port: int
+    tls: bool
     username: str
     password: str
+    client_id: Optional[str] = None  # None: paho's default (a random id)
+
+
+@dataclass(frozen=True)
+class MqttTarget:
+    """A printer on a broker: the model and device ids in its topics."""
+    model_id: str
+    device_id: str
+    broker: Broker
 
 
 def read_broker_login() -> tuple[str, str]:
@@ -59,10 +69,18 @@ def own_client_id(device_id: str, purpose: str) -> str:
     return f"{device_id}-rinkhals-{purpose}"
 
 
-def connect_local_broker(client: Any, target: MqttTarget) -> None:
-    """Log a paho client in to the local broker and connect it (blocking)."""
-    client.username_pw_set(target.username, target.password)
-    client.connect(LOCAL_MQTT_HOST, LOCAL_MQTT_PORT)
+def local_broker(username: str, password: str, tls: bool = False,
+                 client_id: Optional[str] = None) -> Broker:
+    """The printer's local broker: plain on LOCAL_MQTT_PORT, or TLS on
+    LOCAL_MQTT_TLS_PORT."""
+    return Broker("Local MQTT broker", LOCAL_MQTT_HOST, LOCAL_MQTT_TLS_PORT if tls else LOCAL_MQTT_PORT,
+                  tls, username, password, client_id)
+
+
+def connect_plain(client: Any, broker: Broker) -> None:
+    """Log a paho client in to a broker without TLS and connect it (blocking)."""
+    client.username_pw_set(broker.username, broker.password)
+    client.connect(broker.host, broker.port)
 
 
 def publish_no_ack(target: MqttTarget, topic: str, payload: str, timeout_s: float) -> bool:
@@ -70,7 +88,7 @@ def publish_no_ack(target: MqttTarget, topic: str, payload: str, timeout_s: floa
 
     True once publish() was called within timeout_s; the broker's ack is not
     awaited, so the message may still be in flight when the client disconnects.
-    Uses paho's default client id.
+    Uses the broker's client id, or paho's default when it has none.
     """
     import paho.mqtt.client as paho
 
@@ -81,9 +99,12 @@ def publish_no_ack(target: MqttTarget, topic: str, payload: str, timeout_s: floa
         client.publish(topic, payload=payload, qos=1)
         published = True
 
-    client = paho.Client(protocol=paho.MQTTv5)
+    if target.broker.client_id is None:
+        client = paho.Client(protocol=paho.MQTTv5)
+    else:
+        client = paho.Client(client_id=target.broker.client_id, protocol=paho.MQTTv5)
     client.on_connect = on_connect
-    connect_local_broker(client, target)
+    connect_plain(client, target.broker)
 
     deadline = time.time() + timeout_s
     while not published:
