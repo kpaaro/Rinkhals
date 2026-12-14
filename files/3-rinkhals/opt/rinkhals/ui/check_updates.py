@@ -16,7 +16,7 @@ import base64
 from dataclasses import dataclass
 from enum import StrEnum
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'lib'))
+sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'lib'))
 from local_mqtt import LOCAL_MQTT_HOST, LOCAL_MQTT_TLS_PORT, own_client_id, read_broker_login
 
 
