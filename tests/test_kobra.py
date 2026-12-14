@@ -925,7 +925,7 @@ class KobraRequestedObjectsTests(unittest.IsolatedAsyncioTestCase):
 class FakeMqttClient:
     """paho client stand-in: connect succeeds and the first loop() runs on_connect."""
     instances: list = []
-    broker = "ack"  # "ack", "silent" or "drop": what loop() does to a pending publish
+    broker = "ack"  # "ack", "silent", "drop" or "down": what the broker does
 
     def __init__(self, client_id=None, protocol=None):
         self.client_id = client_id
@@ -946,6 +946,8 @@ class FakeMqttClient:
 
     def connect(self, host, port):
         self.address = (host, port)
+        if self.broker == "down":
+            raise ConnectionRefusedError(111, "Connection refused")
 
     def subscribe(self, topic):
         self.subscribed.append(topic)
@@ -1026,7 +1028,7 @@ class KobraLocalMqttTests(unittest.TestCase):
     def test_publish_acked(self):
         local_mqtt = sys.modules["testsupport.moonraker.components.local_mqtt"]
         target = local_mqtt.MqttTarget("20025", "dev1", "user", "pass")
-        for broker, raises in (("ack", False), ("silent", True), ("drop", True)):
+        for broker, raises in (("ack", False), ("silent", True), ("drop", True), ("down", True)):
             with self.subTest(broker):
                 FakeMqttClient.instances = []
                 with fake_paho(), mock.patch.object(FakeMqttClient, "broker", broker):

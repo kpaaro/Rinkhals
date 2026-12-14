@@ -100,8 +100,8 @@ def publish_acked(target: MqttTarget, topic: str, payload: str, timeout_s: float
                   client_id: Optional[str] = None) -> None:
     """Connect, publish at QoS 1, wait for the broker's ack, disconnect.
 
-    Raises LocalMqttError when the broker closes the connection or does not
-    ack within timeout_s. The broker allows one session per client id and
+    Raises LocalMqttError when the connection fails, the broker closes it, or
+    the broker does not ack within timeout_s. The broker allows one session per client id and
     drops the older one, so pass an id of your own, never gkapi's or
     cloud2lan-bridge's; None uses paho's default (a random id).
     """
@@ -118,7 +118,10 @@ def publish_acked(target: MqttTarget, topic: str, payload: str, timeout_s: float
         dropped.append(str(rc))
 
     client.on_disconnect = on_disconnect
-    connect_local_broker(client, target)
+    try:
+        connect_local_broker(client, target)
+    except OSError as e:
+        raise LocalMqttError(f"could not connect to the local broker: {e}") from e
     try:
         message = client.publish(topic, payload=payload, qos=1)
         deadline = time.monotonic() + timeout_s
