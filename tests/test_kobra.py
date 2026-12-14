@@ -1028,7 +1028,9 @@ class KobraLocalMqttTests(unittest.TestCase):
     def test_publish_acked(self):
         local_mqtt = sys.modules["testsupport.moonraker.components.local_mqtt"]
         target = local_mqtt.MqttTarget("20025", "dev1", "user", "pass")
-        for broker, raises in (("ack", False), ("silent", True), ("drop", True), ("down", True)):
+        # broker, raises, published
+        cases = (("ack", False, True), ("silent", True, True), ("drop", True, True), ("down", True, False))
+        for broker, raises, published in cases:
             with self.subTest(broker):
                 FakeMqttClient.instances = []
                 with fake_paho(), mock.patch.object(FakeMqttClient, "broker", broker):
@@ -1040,7 +1042,7 @@ class KobraLocalMqttTests(unittest.TestCase):
                 client, = FakeMqttClient.instances
                 self.assertEqual(client.client_id, "dev1-x")
                 self.assertEqual(client.address, ("127.0.0.1", 2883))
-                self.assertEqual(client.published, [("t/extfilbox", 1)])
+                self.assertEqual(client.published, [("t/extfilbox", 1)] if published else [])
 
 
 if __name__ == "__main__":
