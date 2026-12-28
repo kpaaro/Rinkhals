@@ -956,6 +956,26 @@ class MmuAceSpoolOverrideTests(ControllerTestBase):
         self.assertEqual(gates[1].spool_id, 0)
 
 
+class FanOutKlippyConnection:
+    """KlippyConnection._process_status_update as it runs on the printer:
+    kobra.py's wrapper patches the status (adding the MMU objects that changed),
+    then Moonraker sends each subscriber the objects it subscribed to, and a
+    websocket drops an empty status. pushed holds what one web UI subscribed
+    to {mmu: None} received as notify_status_update, eventtimes the eventtime
+    each one carried."""
+
+    def __init__(self, patch_status):
+        self._patch_status = patch_status
+        self.pushed = []
+        self.eventtimes = []
+
+    def _process_status_update(self, eventtime, status):
+        status = self._patch_status(status, is_subscription_update=True)
+        if "mmu" in status:
+            self.pushed.append({"mmu": dict(status["mmu"])})
+            self.eventtimes.append(eventtime)
+
+
 class AsyncControllerTestBase(unittest.IsolatedAsyncioTestCase):
     """Async counterpart of ControllerTestBase."""
 
@@ -1042,10 +1062,23 @@ class MmuAceSetManualSpoolIdTests(AsyncControllerTestBase):
         self.assertEqual(self._gate(1).spool_id, 24)
         self.assertEqual(self.controller._manual_spool_overrides.get(1), 24)
 
-    async def test_pushes_a_status_update_so_the_ui_reflects_it(self):
+    async def test_web_uis_are_pushed_the_assignment_at_once(self):
+        # Mainsail and Fluidd follow printer.mmu only through notify_status_update.
+        # On an idle printer no GoKlipper push comes to carry the change.
+        del self.controller._handle_status_update  # the real push path
+        patcher = self.module.MmuAcePatcher.__new__(self.module.MmuAcePatcher)
+        patcher.server = self.server
+        patcher.ace_controller = self.controller
+        patcher._last_pushed_mmu_status = {}
+        patcher._wire_status_callbacks()
+        web_ui = FanOutKlippyConnection(patcher.patch_status)
+        self.server._components["klippy_connection"] = web_ui
+
         self.controller.set_manual_spool_id(1, 24)
 
-        self.assertIn({"force": True}, self.status_updates)
+        self.assertEqual([frame["mmu"]["gate_spool_id"][1] for frame in web_ui.pushed], [24])
+        # On Klippy's clock (CLOCK_MONOTONIC), like GoKlipper's own pushes.
+        self.assertAlmostEqual(web_ui.eventtimes[0], time.monotonic(), delta=5)
 
     async def test_returns_false_for_an_unknown_gate(self):
         result = self.controller.set_manual_spool_id(99, 24)
@@ -6059,34 +6092,6 @@ class MmuAceNoUnitTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("Gate #7: AVAILABLE", responses[0])
         self.assertIn("1 gates available, 7 gates empty", responses[1])
-
-
-class MmuAceActiveSpoolIdTests(unittest.IsolatedAsyncioTestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.module = load_mmu_ace_module()
-
-    def _patcher(self, unit_count, gate):
-        m = self.module
-        patcher = m.MmuAcePatcher.__new__(m.MmuAcePatcher)
-        patcher.ace = m.MmuAce()
-        for index in range(unit_count):
-            unit = m.MmuAceUnit(index, f"ACE {index + 1}")
-            unit.gates = [m.MmuAceGate() for _ in range(4)]
-            patcher.ace.units.append(unit)
-        patcher.ace.gate = gate
-        return patcher
-
-    async def test_no_ace_has_no_active_spool(self):
-        patcher = self._patcher(0, gate=0)
-
-        self.assertEqual(await patcher._handle_get_spool_id(), {"spool_id": None})
-
-    async def test_a_gate_on_the_second_ace_reports_its_spool(self):
-        patcher = self._patcher(2, gate=6)
-        patcher.ace.units[1].gates[2].spool_id = 42
-
-        self.assertEqual(await patcher._handle_get_spool_id(), {"spool_id": 42})
 
 
 class MmuAceTtgMapStatusRebuildTests(unittest.TestCase):

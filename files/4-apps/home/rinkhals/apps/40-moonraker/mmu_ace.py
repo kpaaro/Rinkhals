@@ -733,6 +733,11 @@ class MmuAceController:
         # by MmuAcePatcher to also clear its subscription diff cache,
         # since that cache lives on the patcher, not the controller.
         self._on_ace_disabled: Optional[Callable[[], None]] = None
+        # Optional callback invoked after every mmu_ace:status_update. Wired
+        # by MmuAcePatcher to push the changed MMU objects to
+        # notify_status_update subscribers (Mainsail, Fluidd) right away,
+        # instead of waiting for the next GoKlipper status push to carry them.
+        self._on_status_sent: Optional[Callable[[], None]] = None
 
         # The external spool, shown as the bypass gate while no ACE is connected
         # (mmu_bypass.py). Callables are late-bound: tests and the patcher
@@ -930,6 +935,13 @@ class MmuAceController:
             self._last_status_update = time.time()
         except Exception as e:
             logging.error(f"Error sending status update: {e}")
+            return
+        if self._on_status_sent is None:
+            return
+        try:
+            self._on_status_sent()
+        except Exception as e:
+            logging.error(f"Error pushing MMU status to status subscribers: {e}")
 
     def _get_gate_by_index(self, gate_index: int) -> Optional[Tuple[MmuAceUnit, MmuAceGate]]:
         """Get gate by global index with caching for performance.
@@ -2560,7 +2572,7 @@ class MmuAcePatcher:
                                                auto_match_mode=auto_match_mode,
                                                sku_spool_id=sku_spool_id,
                                                vendor_prefixes=vendor_prefixes)
-        self.ace_controller._on_ace_disabled = self._reset_mmu_status_cache
+        self._wire_status_callbacks()
         # The bypass follows Spoolman's active spool while the external spool is in use.
         self.server.register_event_handler(
             "spoolman:active_spool_set",
@@ -3654,6 +3666,12 @@ class MmuAcePatcher:
         self._auto_feed_task = None
         self.ace_controller.close()
 
+    def _wire_status_callbacks(self) -> None:
+        """Hook the controller's status pushes up to the subscription diff
+        cache and Moonraker's status fan-out, both of which live here."""
+        self.ace_controller._on_ace_disabled = self._reset_mmu_status_cache
+        self.ace_controller._on_status_sent = self._push_mmu_status
+
     def _reset_mmu_status_cache(self):
         """Clear the subscription diff cache (see patch_status()).
         Called from reinit() and wired as MmuAceController's
@@ -3662,6 +3680,31 @@ class MmuAcePatcher:
         instead of comparing against values captured before the
         reset."""
         self._last_pushed_mmu_status = {}
+
+    def _push_mmu_status(self) -> None:
+        """Push the MMU objects that changed to notify_status_update subscribers now.
+
+        Web UIs only follow printer.mmu through notify_status_update, and MMU
+        objects reached it only inside a GoKlipper status push. A change made
+        on the Moonraker side alone (a gate's spool, a Spoolman pick for the
+        bypass) stayed unseen on an idle printer until a page reload.
+
+        Folds the changed MMU objects in as for a GoKlipper push (which also
+        advances the diff cache), then runs Moonraker's own status fan-out with
+        them, like kobra.py does for print_stats. kobra.py's wrapper patches the
+        status again on the way in and adds nothing more, since the cache is
+        already in step (see the ordering note in Kobra.patch_status_updates).
+        Nothing changed: no fan-out. Klippy disconnected: no subscriptions,
+        nothing is sent.
+        """
+        klippy_conn = self.server.lookup_component("klippy_connection", None)
+        if klippy_conn is None:
+            return
+        changed = self.patch_status({}, is_subscription_update=True)
+        if not changed:
+            return
+        # Klippy's eventtime is CLOCK_MONOTONIC (GoKlipper too), not wall time.
+        klippy_conn._process_status_update(time.monotonic(), changed)
 
     def patch_status(self, status: dict, is_subscription_update: bool = False,
                      requested=None):
@@ -4101,183 +4144,6 @@ class MmuAcePatcher:
     async def _handle_mmu_request(self, web_request):
         return {
             "status": self.get_status()
-        }
-
-    async def _handle_get_spool_id(self):
-        """Return active spool ID (currently selected gate's spool_id)"""
-        gates = self.ace.all_gates()
-        if 0 <= self.ace.gate < len(gates):
-            return {"spool_id": gates[self.ace.gate].spool_id}
-        return {"spool_id": None}
-
-    async def _handle_spoolman_proxy_ws(self, request_method: str, path: str, query: str = "", body=None, use_v2_response: bool = False):
-        """Handle WebSocket spoolman proxy requests from Fluidd"""
-
-        # Handle GET /v1/spools - return all ACE spools
-        if request_method == "GET" and path == "/v1/spools":
-            spools = []
-
-            for unit in self.ace.units:
-                for gate in unit.gates:
-                    # Only include gates with RFID data
-                    if gate.spool_id > 0 and gate.sku:
-                        vendor_name, filament_name = self.ace_controller.spool_display(gate)
-
-                        # Convert color from RGBA to hex
-                        color_hex = None
-                        if gate.color and len(gate.color) >= 3:
-                            color_hex = '{:02X}{:02X}{:02X}'.format(gate.color[0], gate.color[1], gate.color[2])
-
-                        spool = {
-                            "id": gate.spool_id,
-                            "registered": "2024-01-01T00:00:00Z",
-                            "filament": {
-                                "id": gate.spool_id,
-                                "registered": "2024-01-01T00:00:00Z",
-                                "density": 1.24,
-                                "diameter": 1.75,
-                                "name": filament_name or gate.material,
-                                "vendor": {
-                                    "id": 1,
-                                    "registered": "2024-01-01T00:00:00Z",
-                                    "name": vendor_name
-                                } if vendor_name else None,
-                                "material": gate.material or "Unknown",
-                                "color_hex": color_hex,
-                                "settings_extruder_temp": gate.temperature if gate.temperature > 0 else None
-                            },
-                            "archived": False
-                        }
-                        spools.append(spool)
-
-            if use_v2_response:
-                return {"response": spools, "error": None}
-            return spools
-
-        # Handle GET /v1/info - return spoolman info
-        if request_method == "GET" and path == "/v1/info":
-            info = {
-                "version": "0.20.0",
-                "debug_mode": False,
-                "automatic_backups": False,
-                "data_dir": "/data"
-            }
-            if use_v2_response:
-                return {"response": info, "error": None}
-            return info
-
-        # For other paths, return empty response
-        if use_v2_response:
-            return {"response": None, "error": None}
-        return None
-
-    async def _handle_spoolman_proxy(self, web_request):
-        """Emulate Spoolman proxy endpoint for Fluidd
-
-        Fluidd calls /server/spoolman/proxy with path=/v1/spools to get all spools.
-        We intercept this and return ACE RFID data in Spoolman format.
-        """
-        try:
-            path = web_request.get_str("path")
-        except:
-            # If path not provided, return empty response
-            return {"response": None, "error": None}
-
-        # Handle GET /v1/spools - return all ACE spools
-        if path == "/v1/spools":
-            spools = []
-
-            for unit in self.ace.units:
-                for gate in unit.gates:
-                    # Only include gates with RFID data
-                    if gate.spool_id > 0 and gate.sku:
-                        vendor_name, filament_name = self.ace_controller.spool_display(gate)
-
-                        # Convert color from RGBA to hex
-                        color_hex = None
-                        if gate.color and len(gate.color) >= 3:
-                            color_hex = '{:02X}{:02X}{:02X}'.format(gate.color[0], gate.color[1], gate.color[2])
-
-                        spool = {
-                            "id": gate.spool_id,
-                            "registered": "2024-01-01T00:00:00Z",
-                            "filament": {
-                                "id": gate.spool_id,
-                                "registered": "2024-01-01T00:00:00Z",
-                                "density": 1.24,
-                                "diameter": 1.75,
-                                "name": filament_name or gate.material,
-                                "vendor": {
-                                    "id": 1,
-                                    "registered": "2024-01-01T00:00:00Z",
-                                    "name": vendor_name
-                                } if vendor_name else None,
-                                "material": gate.material or "Unknown",
-                                "color_hex": color_hex,
-                                "settings_extruder_temp": gate.temperature if gate.temperature > 0 else None
-                            },
-                            "archived": False
-                        }
-                        spools.append(spool)
-
-            return {"response": spools, "error": None}
-
-        # For other paths, return empty response
-        return {"response": None, "error": None}
-
-    async def _handle_spoolman_spool(self, web_request):
-        """Emulate Spoolman API for Fluidd compatibility
-
-        Fluidd reads vendor from Spoolman API, not from MMU status.
-        This translates ACE RFID data into Spoolman format.
-        """
-        # Extract spool_id from URL path: /server/spoolman/spool_id/107
-        try:
-            request_path = web_request.get_endpoint()
-            spool_id = int(request_path.split('/')[-1])
-        except (ValueError, IndexError, AttributeError):
-            raise self.server.error("Invalid spool_id in URL path")
-
-        # Find gate with matching spool_id across all units
-        gate = None
-        for unit in self.ace.units:
-            for g in unit.gates:
-                if g.spool_id == spool_id:
-                    gate = g
-                    break
-            if gate:
-                break
-
-        if not gate:
-            raise self.server.error(f"Spool ID {spool_id} not found in ACE units")
-
-        vendor_name, filament_name = self.ace_controller.spool_display(gate)
-
-        # Convert color from RGBA to hex (remove alpha for Spoolman)
-        color_hex = None
-        if gate.color and len(gate.color) >= 3:
-            color_hex = '{:02X}{:02X}{:02X}'.format(gate.color[0], gate.color[1], gate.color[2])
-
-        # Return Spoolman-compatible structure
-        return {
-            "id": spool_id,
-            "registered": "2024-01-01T00:00:00Z",
-            "filament": {
-                "id": spool_id,
-                "registered": "2024-01-01T00:00:00Z",
-                "density": 1.24,  # Standard PLA density
-                "diameter": 1.75,
-                "name": filament_name or gate.material,
-                "vendor": {
-                    "id": 1,
-                    "registered": "2024-01-01T00:00:00Z",
-                    "name": vendor_name
-                } if vendor_name else None,
-                "material": gate.material or "Unknown",
-                "color_hex": color_hex,
-                "settings_extruder_temp": gate.temperature if gate.temperature > 0 else None
-            },
-            "archived": False
         }
 
 # Add support for anycubic slicer
